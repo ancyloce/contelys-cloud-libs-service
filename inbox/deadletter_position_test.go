@@ -8,6 +8,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/ancyloce/contelys-cloud-libs-service/inbox"
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/waittest"
 )
 
 // A record that a subscription keeping its position sent to the dead letters moves that position,
@@ -26,7 +27,7 @@ func TestADeadLetterMovesThePositionOfASubscriptionThatKeepsIt(t *testing.T) {
 
 	run(t, pool, opts, handle)
 	k.publish(t, newEvent(invitation, "after").record())
-	eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 2 }, "the event after the dead letter never committed")
+	waittest.Eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 2 }, "the event after the dead letter never committed")
 
 	if letters := k.allDeadLetters(t); len(letters) != 1 {
 		t.Errorf("dead letters = %d, want the one record once", len(letters))

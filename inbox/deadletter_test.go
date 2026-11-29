@@ -10,6 +10,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/ancyloce/contelys-cloud-libs-service/inbox"
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/waittest"
 )
 
 // deadLetters is the dead-letter topic of the test's subscription.
@@ -105,7 +106,7 @@ func TestARecordWithMissingOrInvalidCloudEventsHeadersGoesToTheDeadLettersAndThe
 			t.Errorf("%s: no dead-letter-reason", name)
 		}
 	}
-	eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 1 }, "the valid record after them was never handed over")
+	waittest.Eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 1 }, "the valid record after them was never handed over")
 	if ids := got.ids(); !slices.Equal(ids, []string{valid.id}) {
 		t.Errorf("handed over = %v, want only the valid record", ids)
 	}
@@ -131,6 +132,6 @@ func TestARecordThatTheHandlerCannotDecodeGoesToTheDeadLettersWithTheReason(t *t
 	if reason := header(letter, "dead-letter-reason"); reason != "inbox: the record cannot be decoded: proto: cannot parse invalid wire-format data" {
 		t.Errorf("reason = %q, want the handler's", reason)
 	}
-	eventually(t, 10*time.Second, func() bool { return slices.Equal(effects(t, pool), []string{valid.id}) },
+	waittest.Eventually(t, 10*time.Second, func() bool { return slices.Equal(effects(t, pool), []string{valid.id}) },
 		"the record after the dead letter was never handed over")
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kmsg"
 
 	"github.com/ancyloce/contelys-cloud-libs-service/inbox"
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/waittest"
 )
 
 // refuseOffsetCommits makes Kafka refuse every offset commit while refusing holds, and counts
@@ -52,7 +53,7 @@ func TestAStopBetweenTheEffectsCommitAndTheOffsetCommitDeliversTheRecordAgainAsA
 	})
 
 	k.publish(t, issued.record())
-	eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 1 && refused.Load() > 0 },
+	waittest.Eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 1 && refused.Load() > 0 },
 		"the effect never committed, or its offset commit was never refused")
 	stop()
 	refusing.Store(false)
@@ -65,7 +66,7 @@ func TestAStopBetweenTheEffectsCommitAndTheOffsetCommitDeliversTheRecordAgainAsA
 	})
 	k.publish(t, later.record())
 
-	eventually(t, 15*time.Second, func() bool { return len(effects(t, pool)) == 2 }, "the next record was never handed over")
+	waittest.Eventually(t, 15*time.Second, func() bool { return len(effects(t, pool)) == 2 }, "the next record was never handed over")
 	if ids := got.ids(); !slices.Equal(ids, []string{later.id}) {
 		t.Errorf("handed over after the stop = %v, want only the next record: the first is a repeat", ids)
 	}
@@ -88,7 +89,7 @@ func TestNoOffsetIsCommittedPastARecordWhoseTransactionHasNotCommitted(t *testin
 	})
 
 	k.publish(t, issued.record(), later.record())
-	eventually(t, 10*time.Second, func() bool { return attempts.Load() >= 3 }, "the failing record was not handed over again")
+	waittest.Eventually(t, 10*time.Second, func() bool { return attempts.Load() >= 3 }, "the failing record was not handed over again")
 	stop()
 
 	var got handled
@@ -96,7 +97,7 @@ func TestNoOffsetIsCommittedPastARecordWhoseTransactionHasNotCommitted(t *testin
 		got.add(e)
 		return record(e), nil
 	})
-	eventually(t, 15*time.Second, func() bool { return len(effects(t, pool)) == 2 }, "the records were not handed over again")
+	waittest.Eventually(t, 15*time.Second, func() bool { return len(effects(t, pool)) == 2 }, "the records were not handed over again")
 	if ids := got.ids(); !slices.Equal(ids, []string{issued.id, later.id}) {
 		t.Errorf("handed over after the stop = %v, want both records from the one that never committed", ids)
 	}

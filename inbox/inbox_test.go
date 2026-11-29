@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ancyloce/contelys-cloud-libs-service/inbox"
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/waittest"
 )
 
 const invitation = "01JDZ8Q3V7XK2M4N6P8R0T2W4Y"
@@ -27,7 +28,7 @@ func TestARecordIsHandedOverWithItsCloudEventsIdentityAndItsEffectCommits(t *tes
 
 	k.publish(t, issued.record())
 
-	eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 1 }, "the effect never committed")
+	waittest.Eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 1 }, "the effect never committed")
 	e := got.all()[0]
 	if e.Source != "organization-access" || e.ID != issued.id || e.Type != issued.eventType || !e.Time.Equal(issued.time) {
 		t.Errorf("event = %s %s %s %s, want the record's ce_source, ce_id, ce_type and ce_time", e.Source, e.ID, e.Type, e.Time)
@@ -61,7 +62,7 @@ func TestAnEffectThatRollsBackLeavesNoMarkerAndItsRecordIsHandedOverAgainBeforeT
 
 	k.publish(t, issued.record(), later.record())
 
-	eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 2 }, "the effects never committed")
+	waittest.Eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 2 }, "the effects never committed")
 	if ids := got.ids(); !slices.Equal(ids, []string{issued.id, issued.id, later.id}) {
 		t.Errorf("handed over = %v, want the failed event again before the next", ids)
 	}
@@ -87,7 +88,7 @@ func TestAHandlerThatFailsGetsTheSameRecordAgainAndNothingAfterIt(t *testing.T) 
 
 	k.publish(t, issued.record(), later.record())
 
-	eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 2 }, "the effects never committed")
+	waittest.Eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 2 }, "the effects never committed")
 	if ids := got.ids(); !slices.Equal(ids, []string{issued.id, issued.id, issued.id, issued.id, later.id}) {
 		t.Errorf("handed over = %v, want the failing event until it succeeded, then the next", ids)
 	}
@@ -110,7 +111,7 @@ func TestASkippedEventCommitsItsMarkerAloneAndIsNotHandedOverAgain(t *testing.T)
 
 	k.publish(t, joined.record(), joined.record(), issued.record())
 
-	eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 1 }, "the effect never committed")
+	waittest.Eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 1 }, "the effect never committed")
 	if ids := got.ids(); !slices.Equal(ids, []string{joined.id, issued.id}) {
 		t.Errorf("handed over = %v, want the skipped event once, then the next", ids)
 	}
@@ -133,7 +134,7 @@ func TestAnEventDeliveredAgainIsNotHandedOverAgain(t *testing.T) {
 	// a replay through Event Center delivers it with the same ce_id.
 	k.publish(t, issued.record(), issued.record(), later.record(), issued.record())
 
-	eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 2 }, "the effects never committed")
+	waittest.Eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 2 }, "the effects never committed")
 	time.Sleep(200 * time.Millisecond)
 	if ids := got.ids(); !slices.Equal(ids, []string{issued.id, later.id}) {
 		t.Errorf("handed over = %v, want each event once", ids)

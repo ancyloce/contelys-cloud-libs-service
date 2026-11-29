@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/ancyloce/contelys-cloud-libs-service/inbox"
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/waittest"
 )
 
 // lagReader installs a meter provider for the test and returns what the gauge inbox.lag reports
@@ -30,7 +31,7 @@ func lagReader(t *testing.T) func() (int64, bool) {
 			for _, m := range scope.Metrics {
 				if gauge, ok := m.Data.(metricdata.Gauge[int64]); ok && m.Name == "inbox.lag" {
 					for _, point := range gauge.DataPoints {
-						if subscription, _ := point.Attributes.Value("subscription"); subscription.AsString() == "invitations" {
+						if group, _ := point.Attributes.Value("messaging.consumer.group.name"); group.AsString() == "notifications.invitations" {
 							return point.Value, true
 						}
 					}
@@ -69,7 +70,7 @@ func TestAConsumerOfAnEmptyTopicReportsNoLagOnceItHoldsItsPartitions(t *testing.
 	k := newKafka(t, 3)
 	run(t, pool, k.options(), skipEvery)
 
-	eventually(t, 10*time.Second, func() bool {
+	waittest.Eventually(t, 10*time.Second, func() bool {
 		got, reported := lag()
 		return reported && got == 0
 	}, "the lag of an empty topic never showed as 0")

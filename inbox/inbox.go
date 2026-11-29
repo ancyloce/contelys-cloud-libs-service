@@ -27,6 +27,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/consumerspan"
 	"github.com/ancyloce/contelys-cloud-libs-service/internal/migration"
 )
 
@@ -34,8 +35,8 @@ import (
 var migrations embed.FS
 
 const (
-	// versionTable is goose's table of the inbox's migrations, apart from the service's own, so
-	// that the two numberings never meet.
+	// versionTable is goose's table of the inbox's migrations, apart from the domain service's
+	// own, so that the two numberings never meet.
 	versionTable = "inbox_goose_version"
 	// migrationLock is the advisory lock under which an instance migrates the inbox, so that
 	// instances that start together migrate it one at a time. Its value spells "inbox" in ASCII.
@@ -46,25 +47,7 @@ const (
 	instrumentation = "github.com/ancyloce/contelys-cloud-libs-service/inbox"
 )
 
-const (
-	// Retention is how long the inbox keeps an event identifier: 8 days, longer than a replay of
-	// a topic with the default retention of 7 days (ADR 0029).
-	Retention = 8 * 24 * time.Hour
-	// purgeEvery is how often a running consumer removes the identifiers older than Retention.
-	purgeEvery = time.Hour
-)
-
-// Purge removes from the inbox every event identifier received before before, of every
-// subscription. A running consumer calls it every hour with the time Retention ago, and a
-// removal that runs on several instances at once removes each identifier once.
-func Purge(ctx context.Context, pool *pgxpool.Pool, before time.Time) error {
-	if _, err := pool.Exec(ctx, "DELETE FROM inbox WHERE received_at < $1", before); err != nil {
-		return fmt.Errorf("inbox: %w", err)
-	}
-	return nil
-}
-
-// Migrate creates or updates the inbox's tables in the service's database.
+// Migrate creates or updates the inbox's tables in the domain service's database.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := migration.Up(ctx, pool, migrations, versionTable, migrationLock); err != nil {
 		return fmt.Errorf("inbox: %w", err)
@@ -103,14 +86,20 @@ type Handler func(ctx context.Context, e Event) (Effect, error)
 
 // ErrUndecodable is what a handler wraps when it cannot decode a record's value as the message
 // that its ce_type names. The record then goes to the subscription's dead letters, with the
-// error's text as the reason, and the consumer moves on.
+// error's text as the reason, and the consumer moves on. Kafka keeps that text beside the record,
+// so it carries no personal data, such as an address, as no error of a handler does.
 var ErrUndecodable = errors.New("inbox: the record cannot be decoded")
 
 // DeadLetterTopic is the topic to which a subscription's consumer moves the records it cannot
 // read, with their headers and a header dead-letter-reason: "<subscriber>.<subscription>.dead-letter".
 // Event Center creates and governs it (issue 53 of the phase 1 platform).
 func DeadLetterTopic(subscriber, subscription string) string {
-	return subscriber + "." + subscription + ".dead-letter"
+	return consumerGroup(subscriber, subscription) + ".dead-letter"
+}
+
+// consumerGroup is the consumer group of a subscription: "<subscriber>.<subscription>".
+func consumerGroup(subscriber, subscription string) string {
+	return subscriber + "." + subscription
 }
 
 // Options configure a consumer of one subscription.
@@ -139,7 +128,7 @@ type Options struct {
 	Logger *slog.Logger
 }
 
-// Consumer consumes one subscription into the inbox of a service's database.
+// Consumer consumes one subscription into the inbox of a domain service's database.
 type Consumer struct {
 	pool   *pgxpool.Pool
 	opts   Options
@@ -147,6 +136,8 @@ type Consumer struct {
 	client *kgo.Client
 	tracer trace.Tracer
 	logger *slog.Logger
+	// group is the subscription's consumer group, and deadLetters its dead-letter topic.
+	group, deadLetters string
 
 	// mu guards the partitions assigned to this consumer, and the high watermark and the next
 	// offset to consume of each, from which the lag is observed.
@@ -163,19 +154,21 @@ func New(pool *pgxpool.Pool, opts Options, handle Handler) (*Consumer, error) {
 		opts.Backoff <= 0 || handle == nil {
 		return nil, errors.New("inbox: a consumer needs a subscriber, a subscription, a topic, brokers, a positive backoff and a handler")
 	}
+	c := &Consumer{
+		pool: pool, opts: opts, handle: handle, tracer: otel.Tracer(instrumentation), logger: opts.Logger,
+		group:       consumerGroup(opts.Subscriber, opts.Subscription),
+		deadLetters: DeadLetterTopic(opts.Subscriber, opts.Subscription),
+		assigned:    map[int32]bool{}, high: map[int32]int64{}, next: map[int32]int64{},
+	}
 	kafkaOpts := []kgo.Opt{
 		kgo.SeedBrokers(opts.Brokers...),
-		kgo.ConsumerGroup(opts.Subscriber + "." + opts.Subscription),
+		kgo.ConsumerGroup(c.group),
 		kgo.ConsumeTopics(opts.Topic),
 		kgo.DisableAutoCommit(),
 		kgo.BlockRebalanceOnPoll(),
 	}
 	if opts.TLS != nil {
 		kafkaOpts = append(kafkaOpts, kgo.DialTLSConfig(opts.TLS))
-	}
-	c := &Consumer{
-		pool: pool, opts: opts, handle: handle, tracer: otel.Tracer(instrumentation), logger: opts.Logger,
-		assigned: map[int32]bool{}, high: map[int32]int64{}, next: map[int32]int64{},
 	}
 	if c.logger == nil {
 		c.logger = slog.New(slog.DiscardHandler)
@@ -344,17 +337,19 @@ func (c *Consumer) observeLag(observe func(int64)) {
 	observe(lag)
 }
 
-// Run consumes until ctx ends, and then leaves the consumer group, so a consumer runs once. It
-// also removes the inbox's identifiers older than Retention, at its start and every hour. While it
-// runs, the gauge inbox.lag of the process's meter provider reports, under the attribute
-// subscription, how many records of its partitions it has not yet consumed.
+// Run consumes until ctx ends, and then leaves the consumer group, so a consumer runs once. While
+// it runs, the gauge inbox.lag of the process's meter provider reports, under the subscription's
+// messaging.consumer.group.name and its topic's messaging.destination.name, how many records of
+// its partitions it has not yet consumed. The job of Purging removes the old event identifiers.
 func (c *Consumer) Run(ctx context.Context) {
 	defer c.client.Close()
 	meter := otel.Meter(instrumentation)
 	gauge, err := meter.Int64ObservableGauge("inbox.lag", metric.WithUnit("{record}"),
 		metric.WithDescription("The records of a subscription's partitions that its consumer has not yet consumed."))
 	if err == nil {
-		subscription := metric.WithAttributes(attribute.String("subscription", c.opts.Subscription))
+		subscription := metric.WithAttributes(
+			attribute.String("messaging.consumer.group.name", c.group),
+			attribute.String("messaging.destination.name", c.opts.Topic))
 		registration, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 			c.observeLag(func(lag int64) { o.ObserveInt64(gauge, lag, subscription) })
 			return nil
@@ -366,21 +361,6 @@ func (c *Consumer) Run(ctx context.Context) {
 	if err != nil {
 		otel.Handle(err)
 	}
-	purged := make(chan struct{})
-	defer func() { <-purged }()
-	go func() {
-		defer close(purged)
-		for {
-			if err := Purge(ctx, c.pool, time.Now().Add(-Retention)); err != nil && ctx.Err() == nil {
-				c.logger.Error("the inbox's old event identifiers were not removed", "error", err)
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(purgeEvery):
-			}
-		}
-	}()
 	for ctx.Err() == nil {
 		fetches := c.client.PollRecords(ctx, batchSize)
 		if ctx.Err() != nil {
@@ -458,56 +438,52 @@ func (c *Consumer) consume(ctx context.Context, record *kgo.Record) error {
 		return c.deadLetter(ctx, record, err.Error())
 	}
 	// The event is consumed in a trace of its own, whose consumer span links to the producer's span
-	// from traceparent, as a job is worked (issue 11 of the phase 1 platform).
+	// from traceparent, as a job is worked.
 	carrier := propagation.MapCarrier{}
 	for _, h := range record.Headers {
 		if h.Key == "traceparent" || h.Key == "tracestate" {
 			carrier[h.Key] = string(h.Value)
 		}
 	}
-	opts := []trace.SpanStartOption{
-		trace.WithNewRoot(),
-		trace.WithSpanKind(trace.SpanKindConsumer),
-		trace.WithAttributes(
-			attribute.String("messaging.system", "kafka"),
-			attribute.String("messaging.operation.name", "process"),
-			attribute.String("messaging.operation.type", "process"),
-			attribute.String("messaging.destination.name", record.Topic),
-			attribute.String("messaging.consumer.group.name", c.opts.Subscriber+"."+c.opts.Subscription),
-			attribute.String("messaging.message.id", e.ID),
-		),
-	}
-	if producer := trace.SpanContextFromContext(propagation.TraceContext{}.Extract(context.Background(), carrier)); producer.IsValid() {
-		opts = append(opts, trace.WithLinks(trace.Link{SpanContext: producer}))
-	}
-	ctx, span := c.tracer.Start(ctx, "process "+record.Topic, opts...)
+	message := consumerspan.Message{System: "kafka", Destination: record.Topic, ID: e.ID, Carrier: carrier}
+	ctx, span := consumerspan.Start(ctx, c.tracer, message, attribute.String("messaging.consumer.group.name", c.group))
 	defer span.End()
+	// failed records on the span that the event's processing failed with err, and returns err.
+	failed := func(err error) error {
+		consumerspan.Fail(span, consumerspan.ErrorType(err))
+		return err
+	}
 
 	var repeat bool
 	err = c.pool.QueryRow(ctx,
 		"SELECT EXISTS (SELECT 1 FROM inbox WHERE subscription = $1 AND source = $2 AND event_id = $3)",
 		c.opts.Subscription, e.Source, e.ID).Scan(&repeat)
 	if err != nil {
-		return fmt.Errorf("inbox: %w", err)
+		return failed(fmt.Errorf("inbox: %w", err))
 	}
 	if repeat {
 		return nil
 	}
 	effect, err := c.handle(ctx, e)
 	if errors.Is(err, ErrUndecodable) {
+		// Named apart from the errors that leave the record to be handed over again.
+		consumerspan.Fail(span, "undecodable")
 		return c.deadLetter(ctx, record, err.Error())
 	}
 	if err != nil {
-		return err
+		return failed(err)
 	}
-	return c.commit(ctx, record, e, effect)
+	if err := c.commit(ctx, record, e, effect); err != nil {
+		return failed(err)
+	}
+	return nil
 }
 
 // deadLetter moves record to the subscription's dead letters with its key, value and headers and
 // the reason. The record is done once Kafka has the dead letter; until then it is fetched again.
 func (c *Consumer) deadLetter(ctx context.Context, record *kgo.Record, reason string) error {
 	headers := append(slices.Clone(record.Headers), kgo.RecordHeader{Key: "dead-letter-reason", Value: []byte(reason)})
-	letter := &kgo.Record{Topic: DeadLetterTopic(c.opts.Subscriber, c.opts.Subscription), Key: record.Key, Value: record.Value, Headers: headers}
+	letter := &kgo.Record{Topic: c.deadLetters, Key: record.Key, Value: record.Value, Headers: headers}
 	if err := c.client.ProduceSync(ctx, letter).FirstErr(); err != nil {
 		return fmt.Errorf("inbox: dead letter: %w", err)
 	}
