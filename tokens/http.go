@@ -64,14 +64,25 @@ type passing struct {
 func (p passing) RoundTrip(r *http.Request) (*http.Response, error) {
 	caller, ok := r.Context().Value(internalKey).(admitted)
 	if !ok {
-		if r.Body != nil {
-			_ = r.Body.Close()
-		}
-		return nil, fmt.Errorf("tokens: %w", ErrNoInternalToken)
+		return unsent(r, fmt.Errorf("tokens: %w", ErrNoInternalToken))
 	}
+	return sendWithBearer(p.base, r, caller.raw)
+}
+
+// sendWithBearer sends a copy of r through base with token as its bearer token, as the transports
+// of PassOn and of a Holder do.
+func sendWithBearer(base http.RoundTripper, r *http.Request, token string) (*http.Response, error) {
 	call := r.Clone(r.Context())
-	call.Header.Set("Authorization", "Bearer "+caller.raw)
-	return p.base.RoundTrip(call)
+	call.Header.Set("Authorization", "Bearer "+token)
+	return base.RoundTrip(call)
+}
+
+// unsent fails r, a call that is not sent, with err, and closes its body, as a RoundTripper must.
+func unsent(r *http.Request, err error) (*http.Response, error) {
+	if r.Body != nil {
+		_ = r.Body.Close()
+	}
+	return nil, err
 }
 
 // RequireWorkload serves next only for a request whose Authorization header carries a valid
