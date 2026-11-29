@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/ancyloce/contelys-cloud-libs-service/inbox"
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/waittest"
 )
 
 func TestTheLagOfASubscriptionIsASignal(t *testing.T) {
@@ -34,9 +35,10 @@ func TestTheLagOfASubscriptionIsASignal(t *testing.T) {
 			for _, m := range scope.Metrics {
 				if gauge, ok := m.Data.(metricdata.Gauge[int64]); ok && m.Name == "inbox.lag" {
 					for _, point := range gauge.DataPoints {
-						if subscription, _ := point.Attributes.Value("subscription"); subscription == attribute.StringValue("invitations") {
-							if point.Attributes.Len() != 1 {
-								t.Errorf("attributes = %v, want the subscription alone", point.Attributes.ToSlice())
+						if group, _ := point.Attributes.Value("messaging.consumer.group.name"); group == attribute.StringValue("notifications.invitations") {
+							if destination, _ := point.Attributes.Value("messaging.destination.name"); point.Attributes.Len() != 2 ||
+								destination != attribute.StringValue(topic) {
+								t.Errorf("attributes = %v, want the consumer group and the topic alone", point.Attributes.ToSlice())
 							}
 							return point.Value
 						}
@@ -59,9 +61,9 @@ func TestTheLagOfASubscriptionIsASignal(t *testing.T) {
 	})
 
 	k.publish(t, newEvent(invitation, "1").record(), newEvent(invitation, "2").record(), newEvent(invitation, "3").record())
-	eventually(t, 10*time.Second, func() bool { return lag() == 3 }, "the lag of three waiting records never showed as 3")
+	waittest.Eventually(t, 10*time.Second, func() bool { return lag() == 3 }, "the lag of three waiting records never showed as 3")
 	unreachable.Store(false)
-	eventually(t, 10*time.Second, func() bool { return lag() == 0 }, "the lag never fell to 0 once the records committed")
+	waittest.Eventually(t, 10*time.Second, func() bool { return lag() == 0 }, "the lag never fell to 0 once the records committed")
 }
 
 // buffer is a log output that tests read while a consumer writes to it.
@@ -101,7 +103,7 @@ func TestNoLogLineCarriesARecordsKeyOrValue(t *testing.T) {
 
 	k.publish(t, without(headless, "ce_id"), failing.record(), valid.record())
 
-	eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 2 }, "the effects never committed")
+	waittest.Eventually(t, 10*time.Second, func() bool { return len(effects(t, pool)) == 2 }, "the effects never committed")
 	out := logs.String()
 	if !strings.Contains(out, "dead") || !strings.Contains(out, "the neighbour cannot be reached") {
 		t.Errorf("logs = %s, want the dead letter and the failure reported", out)

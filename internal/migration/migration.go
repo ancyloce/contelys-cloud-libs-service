@@ -1,7 +1,7 @@
-// Package migration applies a library package's goose migrations to a service's database, under
-// a version table and an advisory lock of the package's own, so that the library's tables and the
-// service's own migrations never share a numbering, and instances that start together migrate one
-// at a time.
+// Package migration applies a library package's goose migrations to a domain service's database,
+// under a version table and an advisory lock of the package's own, so that the library's tables
+// and the domain service's own migrations never share a numbering, and instances that start
+// together migrate one at a time.
 package migration
 
 import (
@@ -42,7 +42,7 @@ func up(ctx context.Context, pool *pgxpool.Pool, files fs.FS, versionTable strin
 	}
 	db := stdlib.OpenDBFromPool(pool)
 	defer db.Close()
-	// The Go migrations that the service registers with goose are the service's own, never the
+	// The Go migrations that the domain service registers with goose are its own, never the
 	// package's.
 	opts = append(opts, goose.WithStore(store), goose.WithSessionLocker(locker), goose.WithDisableGlobalRegistry(true))
 	provider, err := goose.NewProvider("", db, files, opts...)

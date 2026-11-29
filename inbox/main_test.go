@@ -21,7 +21,7 @@ const topic = "organization-access.organization"
 
 func TestMain(m *testing.M) { pgtest.Main(m) }
 
-// newDatabase creates a database of the test's own, as the subscribing service's database,
+// newDatabase creates a database of the test's own, as the subscribing domain service's database,
 // applies the inbox's migrations to it and adds the table in which the test's effects land.
 func newDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()
@@ -181,16 +181,4 @@ func run(t *testing.T, pool *pgxpool.Pool, opts inbox.Options, handle inbox.Hand
 	}
 	t.Cleanup(stop)
 	return stop
-}
-
-// eventually waits until done holds, for at most timeout, and fails the test with what otherwise.
-func eventually(t *testing.T, timeout time.Duration, done func() bool, what string) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for !done() {
-		if time.Now().After(deadline) {
-			t.Fatal(what)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }

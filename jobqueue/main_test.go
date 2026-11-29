@@ -27,8 +27,8 @@ func newDatabase(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// start returns a client of the database with opts, as one instance of a service runs it, and
-// stops it when the test ends.
+// start returns a client of the database with opts, as one instance of a domain service runs it,
+// and stops it when the test ends.
 func start(t *testing.T, pool *pgxpool.Pool, opts jobqueue.Options) *river.Client[pgx.Tx] {
 	t.Helper()
 	client, err := jobqueue.New(pool, opts)
@@ -61,16 +61,4 @@ func (p *peak) enter() (leave func()) {
 		}
 	}
 	return func() { p.running.Add(-1) }
-}
-
-// eventually waits until done holds, for at most timeout, and fails the test with what otherwise.
-func eventually(t *testing.T, timeout time.Duration, done func() bool, what string) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for !done() {
-		if time.Now().After(deadline) {
-			t.Fatal(what)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }

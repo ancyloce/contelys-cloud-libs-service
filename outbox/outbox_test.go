@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/ancyloce/contelys-cloud-libs-service/internal/pgtest"
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/waittest"
 	"github.com/ancyloce/contelys-cloud-libs-service/outbox"
 )
 
@@ -240,8 +241,8 @@ func TestARoundThatKafkaLeavesUnansweredFailsTheCheckAndDoesNotHoldTheStop(t *te
 	ctx := context.Background()
 
 	commit(t, ctx, pool, outbox.Event{Topic: topic, Key: principal, Message: wrapperspb.String("unanswered")})
-	eventually(t, 10*time.Second, swallowed.Load, "the relay sent no produce request")
-	eventually(t, 7*time.Second, func() bool { return relay.Check(ctx) != nil },
+	waittest.Eventually(t, 10*time.Second, swallowed.Load, "the relay sent no produce request")
+	waittest.Eventually(t, 7*time.Second, func() bool { return relay.Check(ctx) != nil },
 		"the relay's check still passes while its round waits for Kafka past its bound")
 
 	stopped := make(chan struct{})
@@ -267,13 +268,13 @@ func TestAnEventThatKafkaRefusesNamesItsCauseAndIsPublishedOnceKafkaAccepts(t *t
 		outbox.Event{Topic: topic, Key: principal, Message: wrapperspb.String("before")},
 		outbox.Event{Topic: missing, Key: principal, Message: wrapperspb.String("refused")},
 		outbox.Event{Topic: topic, Key: principal, Message: wrapperspb.String("after")})
-	eventually(t, 10*time.Second, func() bool {
+	waittest.Eventually(t, 10*time.Second, func() bool {
 		err := relay.Check(ctx)
 		return err != nil && strings.Contains(err.Error(), "UNKNOWN_TOPIC_OR_PARTITION")
 	}, "the relay's check does not name the topic that Kafka does not know")
 
 	k.createTopic(t, missing)
-	eventually(t, 20*time.Second, func() bool {
+	waittest.Eventually(t, 20*time.Second, func() bool {
 		positions, err := outbox.Positions(ctx, pool, missing)
 		return err == nil && len(positions) == 1
 	}, "the refused event was not published once its topic existed")
@@ -301,18 +302,18 @@ func TestAnInstanceThatFollowsReportsHealthyOnceAnotherPublishes(t *testing.T) {
 	commit(t, ctx, pool, outbox.Event{Topic: missing, Key: principal, Message: wrapperspb.String("refused")})
 	// The instances trade the lock after each failed round, so each comes to fail.
 	var firstFailed, secondFailed bool
-	eventually(t, 30*time.Second, func() bool {
+	waittest.Eventually(t, 30*time.Second, func() bool {
 		firstFailed = firstFailed || first.Check(ctx) != nil
 		secondFailed = secondFailed || second.Check(ctx) != nil
 		return firstFailed && secondFailed
 	}, "both instances never failed while Kafka refused the event")
 
 	k.createTopic(t, missing)
-	eventually(t, 20*time.Second, func() bool {
+	waittest.Eventually(t, 20*time.Second, func() bool {
 		positions, err := outbox.Positions(ctx, pool, missing)
 		return err == nil && len(positions) == 1
 	}, "the event was not published once its topic existed")
-	eventually(t, 5*time.Second, func() bool { return first.Check(ctx) == nil && second.Check(ctx) == nil },
+	waittest.Eventually(t, 5*time.Second, func() bool { return first.Check(ctx) == nil && second.Check(ctx) == nil },
 		"an instance that follows still reports the failure of a round it no longer leads")
 }
 
@@ -325,7 +326,7 @@ func TestWhenTheLockSessionEndsTheInstancesDoNotBothGoOnPublishing(t *testing.T)
 
 	// End the session that holds the relay's lock, as a network blip or idle_session_timeout does.
 	var ended int
-	eventually(t, 5*time.Second, func() bool {
+	waittest.Eventually(t, 5*time.Second, func() bool {
 		err := pool.QueryRow(ctx, `SELECT count(pg_terminate_backend(pid)) FROM pg_locks
 			WHERE locktype = 'advisory' AND granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&ended)
 		return err == nil && ended > 0

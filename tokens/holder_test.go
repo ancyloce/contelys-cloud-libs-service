@@ -21,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/ancyloce/contelys-cloud-libs-service/internal/identitytest"
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/waittest"
 	"github.com/ancyloce/contelys-cloud-libs-service/tokens"
 )
 
@@ -157,18 +158,6 @@ func to(holder *tokens.Holder, target string) *http.Client {
 	return &http.Client{Transport: holder.Transport(target, nil)}
 }
 
-// eventually waits up to five seconds for done.
-func eventually(t *testing.T, done func() bool, failure string) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !done() {
-		if time.Now().After(deadline) {
-			t.Fatal(failure)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
 func TestACallWithNoUserPresentsAWorkloadTokenThatIdentityIssuedForItsTarget(t *testing.T) {
 	id, _ := identityGranting(t, "projects")
 	projects := newTarget(t, id, "projects", "installMinimumAuthorityVersion")
@@ -232,10 +221,10 @@ func TestATokenIsRenewedShortlyBeforeItExpiresWhileTheCallsGoOn(t *testing.T) {
 	if projects.bearer() != old {
 		t.Error("the call within the renewal margin did not present the token still held")
 	}
-	eventually(t, func() bool { return id.TokenRequests() == 2 }, "the token was never renewed")
+	waittest.Eventually(t, 5*time.Second, func() bool { return id.TokenRequests() == 2 }, "the token was never renewed")
 
 	id.SetDelay(0)
-	eventually(t, func() bool {
+	waittest.Eventually(t, 5*time.Second, func() bool {
 		sendOK(t, client, projects)
 		return projects.bearer() != old
 	}, "the renewed token was never presented")
@@ -296,7 +285,7 @@ func TestACallerThatGivesUpDoesNotSpoilTheRequestForTheOthers(t *testing.T) {
 			t.Errorf("the caller that gave up got %v, want ErrNoWorkloadToken", err)
 		}
 	})
-	eventually(t, func() bool { return id.TokenRequests() == 1 }, "the first caller never requested a token")
+	waittest.Eventually(t, 5*time.Second, func() bool { return id.TokenRequests() == 1 }, "the first caller never requested a token")
 	sendOK(t, client, projects)
 	wg.Wait()
 	if got := id.TokenRequests(); got != 1 {
@@ -435,7 +424,7 @@ func failures(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64 {
 					if point.Attributes.Len() != 1 {
 						t.Errorf("attributes = %v, want the target alone", point.Attributes.ToSlice())
 					}
-					target, _ := point.Attributes.Value("target")
+					target, _ := point.Attributes.Value("workload_token.target")
 					counts[target.AsString()] = point.Value
 				}
 			}
@@ -533,11 +522,11 @@ func TestALate401ForAnOldTokenDoesNotDropTheTokenThatReplacedIt(t *testing.T) {
 			t.Errorf("the held call answered %d, %v; want 401", status, err)
 		}
 	})
-	eventually(t, held.Load, "the call with the old token never reached the target")
+	waittest.Eventually(t, 5*time.Second, held.Load, "the call with the old token never reached the target")
 
 	time.Sleep(400 * time.Millisecond)
 	sendOK(t, client, projects)
-	eventually(t, func() bool {
+	waittest.Eventually(t, 5*time.Second, func() bool {
 		sendOK(t, client, projects)
 		return projects.bearer() != old
 	}, "the old token was never replaced")

@@ -18,7 +18,7 @@ import (
 	"github.com/ancyloce/contelys-cloud-libs-service/jobqueue"
 )
 
-// greeting is a job of the tests, as a service defines its own.
+// greeting is a job of the tests, as a domain service defines its own.
 type greeting struct {
 	Name string `json:"name"`
 }
@@ -70,7 +70,8 @@ func TestMigrateLetsAClientWorkAJob(t *testing.T) {
 }
 
 func TestMigrateLeavesTheServicesOwnGoMigrations(t *testing.T) {
-	// A service that writes a migration in Go registers it with goose, under a version of its own.
+	// A domain service that writes a migration in Go registers it with goose, under a version of
+	// its own.
 	var ran atomic.Bool
 	goose.AddNamedMigrationNoTxContext("20261126120000_service.go", func(context.Context, *sql.DB) error {
 		ran.Store(true)
@@ -80,7 +81,7 @@ func TestMigrateLeavesTheServicesOwnGoMigrations(t *testing.T) {
 
 	newDatabase(t)
 	if ran.Load() {
-		t.Fatal("Migrate applied the service's own migration")
+		t.Fatal("Migrate applied the domain service's own migration")
 	}
 }
 

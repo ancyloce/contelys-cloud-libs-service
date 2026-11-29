@@ -25,7 +25,7 @@ func ExampleRequire() {
 		verifier *tokens.Verifier // tokens.New(…)
 		mux      = http.NewServeMux()
 	)
-	_ = idempotency.Migrate(context.Background(), pool) // with the service's other migrations
+	_ = idempotency.Migrate(context.Background(), pool) // with the domain service's other migrations
 
 	createOrganization := func(ctx context.Context, name string) ([]byte, error) {
 		tx, err := pool.Begin(ctx)

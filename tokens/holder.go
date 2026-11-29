@@ -17,6 +17,8 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/problem"
 )
 
 // ErrNoWorkloadToken is a call that was not sent, because no workload token for its target could
@@ -75,7 +77,8 @@ type issued struct {
 
 // NewHolder reads the deployable's secret from its file and returns a holder. It requests no
 // token until the first call. Each call that is not sent for lack of a token adds one to the
-// counter workload_token.failures of the process's meter provider, under the attribute target.
+// counter workload_token.failures of the process's meter provider, under the attribute
+// workload_token.target.
 func NewHolder(opts HolderOptions) (*Holder, error) {
 	if opts.WorkloadTokens == "" || opts.Client == nil || opts.Deployable == "" || opts.SecretFile == "" {
 		return nil, errors.New("tokens: a holder needs the address of Identity's workload tokens, a client, a slug and a secret file")
@@ -131,15 +134,10 @@ type presenting struct {
 func (p *presenting) RoundTrip(r *http.Request) (*http.Response, error) {
 	token, err := p.holder.token(r.Context(), p.target)
 	if err != nil {
-		p.holder.failures.Add(r.Context(), 1, metric.WithAttributes(attribute.String("target", p.target)))
-		if r.Body != nil {
-			_ = r.Body.Close()
-		}
-		return nil, err
+		p.holder.failures.Add(r.Context(), 1, metric.WithAttributes(attribute.String("workload_token.target", p.target)))
+		return unsent(r, err)
 	}
-	call := r.Clone(r.Context())
-	call.Header.Set("Authorization", "Bearer "+token)
-	response, err := p.base.RoundTrip(call)
+	response, err := sendWithBearer(p.base, r, token)
 	if err == nil && response.StatusCode == http.StatusUnauthorized {
 		p.holder.drop(p.target, token)
 	}
@@ -216,14 +214,8 @@ func (h *Holder) issue(ctx context.Context, target string) (issued, error) {
 	defer response.Body.Close()
 	answer := io.LimitReader(response.Body, answerLimit)
 	if response.StatusCode != http.StatusOK {
-		var refusal struct {
-			Code string `json:"code"`
-		}
-		_ = json.NewDecoder(answer).Decode(&refusal)
-		if refusal.Code == "" {
-			refusal.Code = http.StatusText(response.StatusCode)
-		}
-		return issued{}, fmt.Errorf("Identity answered %d %s", response.StatusCode, refusal.Code)
+		refusal, _ := io.ReadAll(answer)
+		return issued{}, fmt.Errorf("Identity answered %d %s", response.StatusCode, problem.Code(response.StatusCode, refusal))
 	}
 	var token struct {
 		Token     string    `json:"token"`

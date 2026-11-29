@@ -1,6 +1,7 @@
 // Package problem writes the one error body of the shared contracts for the library's own
 // answers: problem details of RFC 9457 with a stable code, the request ID and the correlation ID
-// (ADR 0054). A body names no token, no claim and no personal data.
+// (ADR 0054). A body names no token, no claim and no personal data. It also reads the code of a
+// neighbour's refusal.
 package problem
 
 import (
@@ -45,6 +46,19 @@ func Write(w http.ResponseWriter, r *http.Request, status int, code, title, deta
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(answer)
+}
+
+// Code is the code of the problem body that a neighbour answered with status, or the status's
+// text when body holds none, so that an error can name a refusal without its detail.
+func Code(status int, body []byte) string {
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(body, &refusal)
+	if refusal.Code == "" {
+		return http.StatusText(status)
+	}
+	return refusal.Code
 }
 
 // limited cuts s to idLimit characters.
