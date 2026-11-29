@@ -35,26 +35,18 @@ type purgeArgs struct{}
 func (purgeArgs) Kind() string { return "idempotency_purge" }
 
 // Purging adds the worker of the job that removes the keys older than Retention to workers, and
-// returns the job as a periodic job of every purgeEvery, which the service lists in
-// jobqueue.Options.Periodic. It runs in River's default queue, which the service lists in
-// jobqueue.Options.Queues.
+// returns the job as a periodic job of every purgeEvery, which the domain service lists in
+// jobqueue.Options.Periodic. It runs in River's default queue, which the domain service lists in
+// jobqueue.Options.Queues, as jobqueue.New requires. A domain service calls it once, since River
+// refuses a second worker of its kind. Without it, the store keeps every key.
 func Purging(workers *river.Workers, pool *pgxpool.Pool) jobqueue.Periodic {
 	return purging(workers, pool, Retention)
 }
 
 // purging is Purging for the keys older than age.
 func purging(workers *river.Workers, pool *pgxpool.Pool, age time.Duration) jobqueue.Periodic {
-	river.AddWorker(workers, &purger{pool: pool, age: age})
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[purgeArgs]) error {
+		return Purge(ctx, pool, age)
+	}))
 	return jobqueue.Periodic{Every: purgeEvery, Args: purgeArgs{}}
-}
-
-// purger is the worker of purgeArgs.
-type purger struct {
-	river.WorkerDefaults[purgeArgs]
-	pool *pgxpool.Pool
-	age  time.Duration
-}
-
-func (p *purger) Work(ctx context.Context, _ *river.Job[purgeArgs]) error {
-	return Purge(ctx, p.pool, p.age)
 }

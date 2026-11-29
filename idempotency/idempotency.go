@@ -44,7 +44,7 @@ var keyPattern = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{
 var migrations embed.FS
 
 const (
-	// versionTable is goose's table of the store's migrations, apart from the service's own.
+	// versionTable is goose's table of the store's migrations, apart from the domain service's own.
 	versionTable = "idempotency_goose_version"
 	// migrationLock is the advisory lock under which an instance migrates the store. Its value
 	// spells "idempot" in ASCII.
@@ -55,7 +55,7 @@ const (
 	lockClass int32 = 0x69646d70
 )
 
-// Migrate creates or updates the store's table in the service's database.
+// Migrate creates or updates the store's table in the domain service's database.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := migration.Up(ctx, pool, migrations, versionTable, migrationLock); err != nil {
 		return fmt.Errorf("idempotency: %w", err)
