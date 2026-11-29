@@ -22,15 +22,15 @@ import (
 var migrations embed.FS
 
 const (
-	// versionTable is goose's table of the outbox's migrations, apart from the service's own, so
-	// that the two numberings never meet.
+	// versionTable is goose's table of the outbox's migrations, apart from the domain service's
+	// own, so that the two numberings never meet.
 	versionTable = "outbox_goose_version"
 	// migrationLock is the advisory lock under which an instance migrates the outbox, so that
 	// instances that start together migrate it one at a time. Its value spells "outbox" in ASCII.
 	migrationLock int64 = 0x6f7574626f78
 )
 
-// Migrate creates or updates the outbox's tables in the service's database.
+// Migrate creates or updates the outbox's tables in the domain service's database.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := migration.Up(ctx, pool, migrations, versionTable, migrationLock); err != nil {
 		return fmt.Errorf("outbox: %w", err)

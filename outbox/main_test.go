@@ -59,18 +59,6 @@ func (k *kafka) createTopic(t *testing.T, name string) {
 	}
 }
 
-// eventually waits until done holds, for at most timeout, and fails the test with what otherwise.
-func eventually(t *testing.T, timeout time.Duration, done func() bool, what string) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for !done() {
-		if time.Now().After(deadline) {
-			t.Fatal(what)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
 // client returns a Kafka client of the cluster, with opts.
 func (k *kafka) client(t *testing.T, opts ...kgo.Opt) *kgo.Client {
 	t.Helper()
