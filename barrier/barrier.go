@@ -49,7 +49,8 @@ type AuthorityVersion struct {
 var migrations embed.FS
 
 const (
-	// versionTable is goose's table of the barrier's migrations, apart from the service's own.
+	// versionTable is goose's table of the barrier's migrations, apart from the domain service's
+	// own.
 	versionTable = "barrier_goose_version"
 	// migrationLock is the advisory lock under which an instance migrates the barrier. Its value
 	// spells "barrier" in ASCII.
