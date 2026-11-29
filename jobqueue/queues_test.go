@@ -8,6 +8,7 @@ import (
 
 	"github.com/riverqueue/river"
 
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/waittest"
 	"github.com/ancyloce/contelys-cloud-libs-service/jobqueue"
 )
 
@@ -42,7 +43,7 @@ func TestAQueueWorksNoMoreJobsAtOnceThanItsConcurrency(t *testing.T) {
 			t.Fatalf("Insert: %v", err)
 		}
 	}
-	eventually(t, 20*time.Second, func() bool { return done.Load() == sends }, "the queue did not work every job")
+	waittest.Eventually(t, 20*time.Second, func() bool { return done.Load() == sends }, "the queue did not work every job")
 	if got := at.most.Load(); got != 2 {
 		t.Fatalf("%d jobs of the queue at once, want its concurrency, 2", got)
 	}
@@ -58,7 +59,7 @@ func TestTheRescueTimeIsTheServicesOwn(t *testing.T) {
 		t.Fatalf("New with a rescue time of 5 minutes: %v", err)
 	}
 	// River refuses a rescue time shorter than its default job timeout of one minute, so a
-	// rescue time below it shows that the client received the service's own.
+	// rescue time below it shows that the client received the domain service's own.
 	if _, err := jobqueue.New(pool, jobqueue.Options{Workers: workers, Queues: queues, RescueAfter: 30 * time.Second}); err == nil {
 		t.Fatal("New accepted a rescue time shorter than the job timeout")
 	}

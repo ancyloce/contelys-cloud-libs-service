@@ -23,11 +23,12 @@ import (
 
 	"github.com/riverqueue/river"
 
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/waittest"
 	"github.com/ancyloce/contelys-cloud-libs-service/jobqueue"
 )
 
 // traced installs a tracer provider that keeps every ended span, as telemetry.Setup installs the
-// service's, and returns it with the kept spans.
+// domain service's, and returns it with the kept spans.
 func traced(t *testing.T) (trace.TracerProvider, *tracetest.InMemoryExporter) {
 	t.Helper()
 	spans := tracetest.NewInMemoryExporter()
@@ -42,7 +43,7 @@ func traced(t *testing.T) (trace.TracerProvider, *tracetest.InMemoryExporter) {
 func workSpan(t *testing.T, spans *tracetest.InMemoryExporter, id int64) tracetest.SpanStub {
 	t.Helper()
 	var found tracetest.SpanStub
-	eventually(t, 10*time.Second, func() bool {
+	waittest.Eventually(t, 10*time.Second, func() bool {
 		for _, span := range spans.GetSpans() {
 			for _, kv := range span.Attributes {
 				if kv.Key == "messaging.message.id" && kv.Value.AsString() == strconv.FormatInt(id, 10) {
@@ -67,8 +68,8 @@ func hasAttributes(t *testing.T, span tracetest.SpanStub, want ...attribute.KeyV
 	}
 }
 
-// measured installs a meter provider whose metrics the test reads, as a service installs its own,
-// and returns its reader.
+// measured installs a meter provider whose metrics the test reads, as a domain service installs
+// its own, and returns its reader.
 func measured(t *testing.T) *sdkmetric.ManualReader {
 	t.Helper()
 	reader := sdkmetric.NewManualReader()
@@ -139,8 +140,9 @@ func TestAFailedJobIsReportedAndEveryJobIsTimed(t *testing.T) {
 		t.Errorf("the span of a job that succeeded has status %v, want none", span.Status)
 	}
 	span := workSpan(t, spans, failed.Job.ID)
-	if span.Status.Code != codes.Error || span.Status.Description != "a greeting needs a name" {
-		t.Errorf("the span of a job that failed has status %v, want an error with the worker's error", span.Status)
+	// The worker's text stays out of the trace, since it may carry personal data.
+	if span.Status.Code != codes.Error || span.Status.Description != "" {
+		t.Errorf("the span of a job that failed has status %v, want an error without a description", span.Status)
 	}
 	hasAttributes(t, span, attribute.String("error.type", "*errors.errorString"))
 
@@ -201,8 +203,8 @@ func TestAJobThatPanicsIsReportedAsFailed(t *testing.T) {
 	}
 
 	span := workSpan(t, spans, inserted.Job.ID)
-	if span.Status.Code != codes.Error || span.Status.Description != "the worker has a bug" {
-		t.Errorf("the span of a job that panicked has status %v, want an error with the panic's value", span.Status)
+	if span.Status.Code != codes.Error || span.Status.Description != "" {
+		t.Errorf("the span of a job that panicked has status %v, want an error without a description", span.Status)
 	}
 	hasAttributes(t, span, attribute.String("error.type", "panic"))
 	if counts := durations(t, reader); !maps.Equal(counts, map[string]uint64{"panic": 1}) {
@@ -229,7 +231,7 @@ func (l *lines) String() string {
 }
 
 func TestRiversLinesGoToTheDefaultLoggerWhenNoneIsGiven(t *testing.T) {
-	// A service makes the logger of telemetry.Setup the default.
+	// A domain service makes the logger of telemetry.Setup the default.
 	var written lines
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&written, nil)))
@@ -249,7 +251,7 @@ func TestRiversLinesGoToTheDefaultLoggerWhenNoneIsGiven(t *testing.T) {
 	}
 
 	// River logs a recovered panic as an error.
-	eventually(t, 10*time.Second, func() bool { return strings.Contains(written.String(), "the worker has a bug") },
+	waittest.Eventually(t, 10*time.Second, func() bool { return strings.Contains(written.String(), "the worker has a bug") },
 		"River's line about the panic did not reach the default logger")
 }
 

@@ -12,10 +12,11 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/consumerspan"
 )
 
 // instrumentation names the tracer and the meter of jobs.
@@ -81,50 +82,34 @@ func withTrace(metadata []byte, carrier propagation.MapCarrier) ([]byte, error) 
 }
 
 func (m *telemetry) Work(ctx context.Context, job *rivertype.JobRow, doInner func(context.Context) error) (err error) {
-	// The attributes of the histogram, which the span carries too.
-	measured := []attribute.KeyValue{
-		attribute.String("messaging.system", "river"),
-		attribute.String("messaging.operation.name", "process"),
-		attribute.String("messaging.destination.name", job.Queue),
-		attribute.String("messaging.river.job.kind", job.Kind),
-	}
-	opts := []trace.SpanStartOption{
-		trace.WithNewRoot(),
-		trace.WithSpanKind(trace.SpanKindConsumer),
-		trace.WithAttributes(measured...),
-		trace.WithAttributes(
-			attribute.String("messaging.operation.type", "process"),
-			attribute.String("messaging.message.id", strconv.FormatInt(job.ID, 10)),
-			attribute.Int("messaging.river.job.attempt", job.Attempt),
-		),
-	}
+	// A job inserted without a trace has no traceparent in its metadata, and its span no link.
 	var fields traceFields
-	if json.Unmarshal(job.Metadata, &fields) == nil && fields.Traceparent != "" {
-		carrier := propagation.MapCarrier{"traceparent": fields.Traceparent, "tracestate": fields.Tracestate}
-		inserter := trace.SpanContextFromContext(propagation.TraceContext{}.Extract(context.Background(), carrier))
-		if inserter.IsValid() {
-			opts = append(opts, trace.WithLinks(trace.Link{SpanContext: inserter}))
-		}
+	_ = json.Unmarshal(job.Metadata, &fields)
+	message := consumerspan.Message{
+		System: "river", Destination: job.Queue, ID: strconv.FormatInt(job.ID, 10),
+		Carrier: propagation.MapCarrier{"traceparent": fields.Traceparent, "tracestate": fields.Tracestate},
 	}
-	ctx, span := m.tracer.Start(ctx, "process "+job.Queue, opts...)
+	kind := attribute.String("messaging.river.job.kind", job.Kind)
+	// The attributes of the histogram, which the span carries too.
+	measured := append(message.Measured(), kind)
+	ctx, span := consumerspan.Start(ctx, m.tracer, message, kind, attribute.Int("messaging.river.job.attempt", job.Attempt))
 	start := time.Now()
 	defer func() {
 		// River recovers a worker's panic only after it has left the middleware, so the panic is
 		// recorded here and goes on to River.
 		recovered := recover()
-		var errorType, description string
+		var errorType string
 		var snoozed *rivertype.JobSnoozeError
 		switch {
 		case recovered != nil:
-			errorType, description = "panic", fmt.Sprint(recovered)
+			errorType = "panic"
 		case errors.As(err, &snoozed):
 			// A worker that snoozes its job puts it off on purpose: the job has not failed.
 		case err != nil:
-			errorType, description = fmt.Sprintf("%T", err), err.Error()
+			errorType = consumerspan.ErrorType(err)
 		}
 		if errorType != "" {
-			span.SetAttributes(attribute.String("error.type", errorType))
-			span.SetStatus(codes.Error, description)
+			consumerspan.Fail(span, errorType)
 			measured = append(measured, attribute.String("error.type", errorType))
 		}
 		m.duration.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(measured...))
