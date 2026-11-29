@@ -8,7 +8,6 @@ package roles
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ancyloce/contelys-cloud-libs-service/barrier"
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/problem"
 	"github.com/ancyloce/contelys-cloud-libs-service/roles/internal/gen"
 	"github.com/ancyloce/contelys-cloud-libs-service/tokens"
 )
@@ -49,9 +49,9 @@ type Scope struct {
 // identifier is the pattern of every scope's identifier in Organization Access's contract.
 var identifier = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
-// possible tells whether some scope can be s: one of the three kinds, and an identifier of the
-// contract's pattern.
-func (s Scope) possible() bool {
+// wellFormed tells whether s has the form of every scope: one of the three kinds, and an
+// identifier of the contract's pattern.
+func (s Scope) wellFormed() bool {
 	return (s.Kind == Organization || s.Kind == Project || s.Kind == Site) && identifier.MatchString(s.ID)
 }
 
@@ -123,13 +123,17 @@ type Client struct {
 	scopes cache[string, []HeldScope]
 }
 
-// question is what a role answer is about, and whether the question names its principal, as one
-// with no user does, or is about the caller of an internal token.
+// question is what a role answer is about, and whether it is asked with no user, naming its
+// principal, or for the caller of an internal token.
 type question struct {
 	principal string
 	scope     Scope
-	named     bool
+	noUser    bool
 }
+
+// organizationAccess is Organization Access's slug, the target of the workload tokens of
+// questions with no user.
+const organizationAccess = "organization-access"
 
 // New returns a client. It asks nothing until its first question.
 func New(opts Options) (*Client, error) {
@@ -142,7 +146,7 @@ func New(opts Options) (*Client, error) {
 		return nil, err
 	}
 	if opts.Holder != nil {
-		if c.withNoUser, err = clientOf(opts.OrganizationAccess, opts.Holder.Transport("organization-access", opts.Transport)); err != nil {
+		if c.withNoUser, err = clientOf(opts.OrganizationAccess, opts.Holder.Transport(organizationAccess, opts.Transport)); err != nil {
 			return nil, err
 		}
 	}
@@ -187,7 +191,7 @@ func (c *Client) Write(ctx context.Context, scope Scope) (Answer, error) {
 // ReadFor answers which role principal holds on scope, for a read made with no user, such as
 // one of a job. The question carries a workload token of the Holder and names the principal.
 func (c *Client) ReadFor(ctx context.Context, principal string, scope Scope) (Answer, error) {
-	q, err := c.named(principal, scope)
+	q, err := c.aboutPrincipal(principal, scope)
 	if err != nil {
 		return Answer{}, err
 	}
@@ -197,7 +201,7 @@ func (c *Client) ReadFor(ctx context.Context, principal string, scope Scope) (An
 // WriteFor answers which role principal holds on scope, for a protected write made with no
 // user: it asks every time, as Write does, with a workload token, as ReadFor does.
 func (c *Client) WriteFor(ctx context.Context, principal string, scope Scope) (Answer, error) {
-	q, err := c.named(principal, scope)
+	q, err := c.aboutPrincipal(principal, scope)
 	if err != nil {
 		return Answer{}, err
 	}
@@ -213,27 +217,27 @@ func caller(ctx context.Context) (string, error) {
 	return admitted.Principal, nil
 }
 
-// named is the question about scope that names principal, which only a client with a Holder can
-// ask.
-func (c *Client) named(principal string, scope Scope) (question, error) {
+// aboutPrincipal is the question with no user about principal's role on scope, which only a
+// client with a Holder can ask.
+func (c *Client) aboutPrincipal(principal string, scope Scope) (question, error) {
 	switch {
 	case c.withNoUser == nil:
 		return question{}, fmt.Errorf("roles: %w: a question with no user needs a Holder", ErrNoAnswer)
 	case principal == "":
 		return question{}, fmt.Errorf("roles: %w: a question with no user names its principal", ErrNoAnswer)
 	}
-	return question{principal: principal, scope: scope, named: true}, nil
+	return question{principal: principal, scope: scope, noUser: true}, nil
 }
 
 // role answers q, for a read with the answer kept for it if any. A scope that no scope can be
 // holds no role, like one that was never registered, and is not asked about, because
 // Organization Access would refuse the question as invalid, which is no outage.
 func (c *Client) role(ctx context.Context, q question, read bool) (Answer, error) {
-	if !q.scope.possible() {
+	if !q.scope.wellFormed() {
 		return Answer{Role: None}, nil
 	}
 	client, params := c.forCaller, &gen.GetRoleParams{Kind: gen.ScopeKind(q.scope.Kind), Scope: q.scope.ID}
-	if q.named {
+	if q.noUser {
 		client, params.Principal = c.withNoUser, &q.principal
 	}
 	ask := func(ctx context.Context) (Answer, time.Time, error) {
@@ -287,14 +291,7 @@ func unreachable(err error) error {
 
 // refused is the error of an answer that is not a role, named by its status and its code.
 func refused(status int, body []byte) error {
-	var problem struct {
-		Code string `json:"code"`
-	}
-	_ = json.Unmarshal(body, &problem)
-	if problem.Code == "" {
-		problem.Code = http.StatusText(status)
-	}
-	return fmt.Errorf("roles: %w: Organization Access answered %d %s", ErrNoAnswer, status, problem.Code)
+	return fmt.Errorf("roles: %w: Organization Access answered %d %s", ErrNoAnswer, status, problem.Code(status, body))
 }
 
 // roleAnswer checks a role answer against the contract: a known role, a membership with its
