@@ -185,21 +185,14 @@ func (v *Verifier) key(ctx context.Context, kid string) (any, error) {
 		v.mu.Unlock()
 		return key, nil
 	}
-	call := v.inFlight
-	if call == nil {
-		if time.Since(v.lastAttempt) < refreshInterval {
-			failed := v.lastFailed
-			v.mu.Unlock()
-			if failed {
-				return nil, fmt.Errorf("tokens: %w: the last fetch failed", ErrUnavailable)
-			}
-			return nil, fmt.Errorf("tokens: %w: unknown key %q", ErrInvalid, kid)
-		}
-		call = newFlight[*jose.JSONWebKeySet]()
-		v.inFlight = call
-		go v.refresh(context.WithoutCancel(ctx), call)
-	}
+	call, failed := v.join(ctx)
 	v.mu.Unlock()
+	if call == nil {
+		if failed {
+			return nil, fmt.Errorf("tokens: %w: the last fetch failed", ErrUnavailable)
+		}
+		return nil, fmt.Errorf("tokens: %w: unknown key %q", ErrInvalid, kid)
+	}
 
 	keys, err := call.wait(ctx)
 	if err != nil {
@@ -209,6 +202,54 @@ func (v *Verifier) key(ctx context.Context, kid string) (any, error) {
 		return key, nil
 	}
 	return nil, fmt.Errorf("tokens: %w: unknown key %q", ErrInvalid, kid)
+}
+
+// Check reports whether the verifier holds a key set, as a required check of readiness: without
+// one it can verify no token. While it holds none, it fetches one as a token with an unknown key
+// does, at most once per refreshInterval, and waits no longer than ctx allows. Once it holds a key
+// set, it keeps it while Identity cannot be reached, and Check passes.
+func (v *Verifier) Check(ctx context.Context) error {
+	if held(v.keys.Load()) {
+		return nil
+	}
+	v.mu.Lock()
+	if held(v.keys.Load()) {
+		v.mu.Unlock()
+		return nil
+	}
+	call, _ := v.join(ctx)
+	v.mu.Unlock()
+	if call == nil {
+		return fmt.Errorf("tokens: %w: no key set is held yet", ErrUnavailable)
+	}
+	keys, err := call.wait(ctx)
+	if err != nil {
+		return fmt.Errorf("tokens: %w: %v", ErrUnavailable, err)
+	}
+	if !held(keys) {
+		return fmt.Errorf("tokens: %w: the key set holds no key", ErrUnavailable)
+	}
+	return nil
+}
+
+// join returns the fetch of the key set in flight, or starts one, detached from ctx. When none runs
+// and the last one ended less than refreshInterval ago, it returns nil and whether that one failed.
+// The caller holds v.mu.
+func (v *Verifier) join(ctx context.Context) (call *flight[*jose.JSONWebKeySet], lastFailed bool) {
+	if v.inFlight != nil {
+		return v.inFlight, false
+	}
+	if time.Since(v.lastAttempt) < refreshInterval {
+		return nil, v.lastFailed
+	}
+	v.inFlight = newFlight[*jose.JSONWebKeySet]()
+	go v.refresh(context.WithoutCancel(ctx), v.inFlight)
+	return v.inFlight, false
+}
+
+// held reports whether keys is a key set that holds a key.
+func held(keys *jose.JSONWebKeySet) bool {
+	return keys != nil && len(keys.Keys) > 0
 }
 
 // refresh fetches the key set for call, within requestTimeout, and records its outcome.

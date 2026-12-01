@@ -215,6 +215,49 @@ func TestWithoutAKeySetVerificationIsUnavailableAndALaterOutageDoesNotStopIt(t *
 	}
 }
 
+// Check is the readiness check of the key set: it fails until the verifier holds a key set, fetching
+// one as a token with an unknown key would, and once it holds one it passes during an outage of
+// Identity, since the cached keys still verify.
+func TestCheckPassesOnceTheVerifierHoldsAKeySetAndThroughALaterOutage(t *testing.T) {
+	id := identitytest.New(t)
+	key := identitytest.NewKey(t, "internal-2026-11")
+	id.Publish(key)
+	id.SetDown(true)
+	verifier := newVerifier(id)
+	ctx := context.Background()
+
+	if err := verifier.Check(ctx); !errors.Is(err, tokens.ErrUnavailable) {
+		t.Errorf("Check without a key set = %v, want ErrUnavailable", err)
+	}
+	fetches := id.Fetches()
+	if err := verifier.Check(ctx); !errors.Is(err, tokens.ErrUnavailable) {
+		t.Errorf("Check again without a key set = %v, want ErrUnavailable", err)
+	}
+	if got := id.Fetches(); got != fetches {
+		t.Errorf("fetches within the bound = %d, want %d", got, fetches)
+	}
+
+	id.SetDown(false)
+	pastTheBound()
+	if err := verifier.Check(ctx); err != nil {
+		t.Fatalf("Check once Identity answers: %v", err)
+	}
+	// The key set that Check fetched verifies a token without another fetch.
+	fetches = id.Fetches()
+	if _, err := verifier.Internal(ctx, identitytest.Sign(t, key, "internal+jwt", internalClaims())); err != nil {
+		t.Errorf("Internal after Check: %v", err)
+	}
+	if got := id.Fetches(); got != fetches {
+		t.Errorf("fetches for a token after Check = %d, want %d", got, fetches)
+	}
+
+	id.SetDown(true)
+	pastTheBound()
+	if err := verifier.Check(ctx); err != nil {
+		t.Errorf("Check during an outage after a key set was held: %v", err)
+	}
+}
+
 // workloadClaims are the claims of a workload token that Identity issued now to Notifications
 // for calls to Projects, as Identity's design section 06 gives them.
 func workloadClaims(change func(map[string]any)) map[string]any {
