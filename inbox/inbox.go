@@ -81,7 +81,8 @@ type Effect func(ctx context.Context, tx pgx.Tx) error
 // span. It returns the event's effect, or nil to skip the event, which commits its inbox marker
 // alone. An error that wraps ErrUndecodable sends the record to the dead letters. Any other error
 // leaves the record uncommitted, and the same record is handed over again after the consumer's
-// backoff.
+// backoff. What may be said only once the event's effect has committed, such as a log line that
+// it was accepted, the handler or its effect registers with AfterCommit.
 type Handler func(ctx context.Context, e Event) (Effect, error)
 
 // ErrUndecodable is what a handler wraps when it cannot decode a record's value as the message
@@ -123,8 +124,9 @@ type Options struct {
 	// the topic's start when it records none, never from the offset committed to Kafka. A
 	// restored database then reads again every event after the point it was restored to.
 	KeepPosition bool
-	// Logger, when set, receives the consumer's failures and dead letters. No line carries a
-	// record's key or value; a handler's error is logged as it is.
+	// Logger, when set, receives the consumer's failures and dead letters, and the functions
+	// registered with AfterCommit that panicked or overran their time. No line carries a record's
+	// key or value; a handler's error and a panic's value are logged as they are.
 	Logger *slog.Logger
 }
 
@@ -145,6 +147,10 @@ type Consumer struct {
 	assigned map[int32]bool
 	high     map[int32]int64
 	next     map[int32]int64
+
+	// running counts the functions registered with AfterCommit that run, each until it returns
+	// or its time ends.
+	running sync.WaitGroup
 }
 
 // New returns a consumer of the subscription that opts names, which hands each new event of the
@@ -341,7 +347,10 @@ func (c *Consumer) observeLag(observe func(int64)) {
 // it runs, the gauge inbox.lag of the process's meter provider reports, under the subscription's
 // messaging.consumer.group.name and its topic's messaging.destination.name, how many records of
 // its partitions it has not yet consumed. The job of Purging removes the old event identifiers.
+// Once it has left the group, Run returns when every function registered with AfterCommit has
+// returned or overrun its time, so a stop waits at most 5 s longer.
 func (c *Consumer) Run(ctx context.Context) {
+	defer c.running.Wait()
 	defer c.client.Close()
 	meter := otel.Meter(instrumentation)
 	gauge, err := meter.Int64ObservableGauge("inbox.lag", metric.WithUnit("{record}"),
@@ -464,6 +473,8 @@ func (c *Consumer) consume(ctx context.Context, record *kgo.Record) error {
 	if repeat {
 		return nil
 	}
+	after := &afterCommits{}
+	ctx = context.WithValue(ctx, afterCommitsKey{}, after)
 	effect, err := c.handle(ctx, e)
 	if errors.Is(err, ErrUndecodable) {
 		// Named apart from the errors that leave the record to be handed over again.
@@ -473,8 +484,13 @@ func (c *Consumer) consume(ctx context.Context, record *kgo.Record) error {
 	if err != nil {
 		return failed(err)
 	}
-	if err := c.commit(ctx, record, e, effect); err != nil {
+	committed, err := c.commit(ctx, record, e, effect)
+	if err != nil {
 		return failed(err)
+	}
+	// A skipped event commits its marker alone, and its handler's functions do not run.
+	if committed && effect != nil {
+		c.startAfterCommits(ctx, record, after.take())
 	}
 	return nil
 }
@@ -502,37 +518,37 @@ func (c *Consumer) deadLetter(ctx context.Context, record *kgo.Record, reason st
 }
 
 // commit commits the event's inbox marker and its effect in one transaction, with the record's
-// position when the subscription keeps it. A marker that another consumer committed first makes
-// the event a repeat, and nothing of this one commits.
-func (c *Consumer) commit(ctx context.Context, record *kgo.Record, e Event, effect Effect) error {
+// position when the subscription keeps it, and reports whether it committed them. A marker that
+// another consumer committed first makes the event a repeat, and nothing of this one commits.
+func (c *Consumer) commit(ctx context.Context, record *kgo.Record, e Event, effect Effect) (bool, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("inbox: %w", err)
+		return false, fmt.Errorf("inbox: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	marked, err := tx.Exec(ctx,
 		"INSERT INTO inbox (subscription, source, event_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
 		c.opts.Subscription, e.Source, e.ID)
 	if err != nil {
-		return fmt.Errorf("inbox: %w", err)
+		return false, fmt.Errorf("inbox: %w", err)
 	}
 	if marked.RowsAffected() == 0 {
-		return nil
+		return false, nil
 	}
 	if c.opts.KeepPosition {
 		if err := c.writePosition(ctx, tx, record); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if effect != nil {
 		if err := effect(ctx, tx); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("inbox: %w", err)
+		return false, fmt.Errorf("inbox: %w", err)
 	}
-	return nil
+	return true, nil
 }
 
 // executor is a pool or a transaction.

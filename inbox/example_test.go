@@ -3,6 +3,7 @@ package inbox_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -65,4 +66,21 @@ func ExampleNew() {
 
 	_ = jobs.Start(ctx)
 	go invitations.Run(ctx)
+}
+
+// A handler that says that it accepted an event only once the event's effect has committed, as
+// Notifications logs an accepted notification (its ticket 17). Of two consumers that race for one
+// event, only the one that commits its marker logs it; a failed effect or commit logs nothing.
+func ExampleAfterCommit() {
+	var logger *slog.Logger
+	handle := func(ctx context.Context, e inbox.Event) (inbox.Effect, error) {
+		inbox.AfterCommit(ctx, func(ctx context.Context) {
+			logger.InfoContext(ctx, "a notification was accepted", "event", e.ID)
+		})
+		return func(ctx context.Context, tx pgx.Tx) error {
+			// … the notification and its send job, in tx.
+			return nil
+		}, nil
+	}
+	_ = inbox.Handler(handle)
 }
