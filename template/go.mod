@@ -3,7 +3,7 @@ module github.com/ancyloce/contelys-cloud-libs-service/template
 go 1.27.0
 
 require (
-	github.com/ancyloce/contelys-cloud-libs-service v0.1.1
+	github.com/ancyloce/contelys-cloud-libs-service v0.1.3
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 )
