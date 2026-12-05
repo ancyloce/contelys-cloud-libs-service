@@ -72,7 +72,7 @@ var served = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 
 func TestAnInternalRouteServesOnlyARequestWithAValidToken(t *testing.T) {
 	id := identitytest.New(t)
-	key := identitytest.NewKey(t, "internal-2026-11")
+	key := identitytest.NewKey(t, "internal-2026-11", identitytest.InternalKey)
 	id.Publish(key)
 	handler := newVerifier(id).RequireInternal(served)
 	ctx := context.Background()
@@ -101,7 +101,7 @@ func TestAnInternalRouteServesOnlyARequestWithAValidToken(t *testing.T) {
 
 func TestARouteAnswers503WhenTheKeySetCannotBeEstablished(t *testing.T) {
 	id := identitytest.New(t)
-	key := identitytest.NewKey(t, "internal-2026-11")
+	key := identitytest.NewKey(t, "internal-2026-11", identitytest.InternalKey)
 	id.Publish(key)
 	id.SetDown(true)
 	handler := newVerifier(id).RequireInternal(served)
@@ -112,7 +112,7 @@ func TestARouteAnswers503WhenTheKeySetCannotBeEstablished(t *testing.T) {
 
 func TestAWorkloadRouteServesOnlyAnOperationThatTheTokenLists(t *testing.T) {
 	id := identitytest.New(t)
-	key := identitytest.NewKey(t, "workload-2026-11")
+	key := identitytest.NewKey(t, "workload-2026-11", identitytest.WorkloadKey)
 	id.Publish(key)
 	verifier := newVerifier(id)
 	ctx := context.Background()
@@ -130,7 +130,7 @@ func TestAWorkloadRouteServesOnlyAnOperationThatTheTokenLists(t *testing.T) {
 
 func TestACallMadeForACallerCarriesTheCallersInternalToken(t *testing.T) {
 	id := identitytest.New(t)
-	key := identitytest.NewKey(t, "internal-2026-11")
+	key := identitytest.NewKey(t, "internal-2026-11", identitytest.InternalKey)
 	id.Publish(key)
 	var received atomic.Int32
 	var authorization atomic.Value

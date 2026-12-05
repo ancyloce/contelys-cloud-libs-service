@@ -42,7 +42,7 @@ type service struct {
 func newService(t *testing.T) *service {
 	t.Helper()
 	ctx := context.Background()
-	s := &service{pool: pgtest.Database(t), id: identitytest.New(t), key: identitytest.NewKey(t, "2026-11")}
+	s := &service{pool: pgtest.Database(t), id: identitytest.New(t), key: identitytest.NewKey(t, "2026-11", identitytest.InternalKey)}
 	s.id.Publish(s.key)
 	if err := idempotency.Migrate(ctx, s.pool); err != nil {
 		t.Fatalf("Migrate: %v", err)

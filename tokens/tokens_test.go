@@ -25,7 +25,7 @@ func newVerifier(id *identitytest.Identity) *tokens.Verifier {
 
 func TestAnInternalTokenIsVerifiedAgainstIdentitysKeySet(t *testing.T) {
 	id := identitytest.New(t)
-	key := identitytest.NewKey(t, "internal-2026-11")
+	key := identitytest.NewKey(t, "internal-2026-11", identitytest.InternalKey)
 	id.Publish(key)
 
 	got, err := newVerifier(id).Internal(context.Background(), identitytest.Sign(t, key, "internal+jwt", internalClaims()))
@@ -69,9 +69,9 @@ func altered(t *testing.T, raw string) string {
 
 func TestAnInternalTokenThatBreaksARuleIsRefused(t *testing.T) {
 	id := identitytest.New(t)
-	key := identitytest.NewKey(t, "internal-2026-11")
+	key := identitytest.NewKey(t, "internal-2026-11", identitytest.InternalKey)
 	id.Publish(key)
-	impostor := identitytest.NewKey(t, "internal-2026-11")
+	impostor := identitytest.NewKey(t, "internal-2026-11", identitytest.InternalKey)
 	now := time.Now()
 
 	hmac, err := jose.NewSigner(
@@ -133,7 +133,7 @@ func verifyAll(verifier *tokens.Verifier, raws []string) []error {
 
 func TestARotatedKeyIsFetchedOnceAndAnUnknownKeyIsRefused(t *testing.T) {
 	id := identitytest.New(t)
-	old := identitytest.NewKey(t, "internal-2026-10")
+	old := identitytest.NewKey(t, "internal-2026-10", identitytest.InternalKey)
 	id.Publish(old)
 	verifier := newVerifier(id)
 	if _, err := verifier.Internal(context.Background(), identitytest.Sign(t, old, "internal+jwt", internalClaims())); err != nil {
@@ -142,7 +142,7 @@ func TestARotatedKeyIsFetchedOnceAndAnUnknownKeyIsRefused(t *testing.T) {
 
 	// Identity publishes a new key and then signs with it, as a rotation does.
 	pastTheBound()
-	fresh := identitytest.NewKey(t, "internal-2026-11")
+	fresh := identitytest.NewKey(t, "internal-2026-11", identitytest.InternalKey)
 	id.Publish(fresh)
 	signed := make([]string, 20)
 	for i := range signed {
@@ -163,7 +163,7 @@ func TestARotatedKeyIsFetchedOnceAndAnUnknownKeyIsRefused(t *testing.T) {
 	pastTheBound()
 	forged := make([]string, 20)
 	for i := range forged {
-		forged[i] = identitytest.Sign(t, identitytest.NewKey(t, fmt.Sprintf("forged-%d", i)), "internal+jwt", internalClaims())
+		forged[i] = identitytest.Sign(t, identitytest.NewKey(t, fmt.Sprintf("forged-%d", i), identitytest.InternalKey), "internal+jwt", internalClaims())
 	}
 	before = id.Fetches()
 	for _, err := range verifyAll(verifier, forged) {
@@ -178,7 +178,7 @@ func TestARotatedKeyIsFetchedOnceAndAnUnknownKeyIsRefused(t *testing.T) {
 
 func TestWithoutAKeySetVerificationIsUnavailableAndALaterOutageDoesNotStopIt(t *testing.T) {
 	id := identitytest.New(t)
-	key := identitytest.NewKey(t, "internal-2026-11")
+	key := identitytest.NewKey(t, "internal-2026-11", identitytest.InternalKey)
 	id.Publish(key)
 	id.SetDown(true)
 	verifier := newVerifier(id)
@@ -209,7 +209,7 @@ func TestWithoutAKeySetVerificationIsUnavailableAndALaterOutageDoesNotStopIt(t *
 	}
 	// A token that names a key the verifier does not hold cannot be judged during the outage.
 	pastTheBound()
-	unknown := identitytest.Sign(t, identitytest.NewKey(t, "internal-2026-12"), "internal+jwt", internalClaims())
+	unknown := identitytest.Sign(t, identitytest.NewKey(t, "internal-2026-12", identitytest.InternalKey), "internal+jwt", internalClaims())
 	if _, err := verifier.Internal(ctx, unknown); !errors.Is(err, tokens.ErrUnavailable) {
 		t.Errorf("Internal with an unknown key during an outage = %v, want ErrUnavailable", err)
 	}
@@ -220,7 +220,7 @@ func TestWithoutAKeySetVerificationIsUnavailableAndALaterOutageDoesNotStopIt(t *
 // Identity, since the cached keys still verify.
 func TestCheckPassesOnceTheVerifierHoldsAKeySetAndThroughALaterOutage(t *testing.T) {
 	id := identitytest.New(t)
-	key := identitytest.NewKey(t, "internal-2026-11")
+	key := identitytest.NewKey(t, "internal-2026-11", identitytest.InternalKey)
 	id.Publish(key)
 	id.SetDown(true)
 	verifier := newVerifier(id)
@@ -278,7 +278,7 @@ func workloadClaims(change func(map[string]any)) map[string]any {
 
 func TestAWorkloadTokenIsAcceptedOnlyForAnOperationThatItLists(t *testing.T) {
 	id := identitytest.New(t)
-	key := identitytest.NewKey(t, "workload-2026-11")
+	key := identitytest.NewKey(t, "workload-2026-11", identitytest.WorkloadKey)
 	id.Publish(key)
 	verifier := newVerifier(id)
 	ctx := context.Background()
@@ -317,9 +317,52 @@ func TestAWorkloadTokenIsAcceptedOnlyForAnOperationThatItLists(t *testing.T) {
 	}
 }
 
+func TestAKeyVerifiesOnlyTheKindOfTokenThatTheKeySetNamesForIt(t *testing.T) {
+	id := identitytest.New(t)
+	internal := identitytest.NewKey(t, "internal-2026-11", identitytest.InternalKey)
+	workload := identitytest.NewKey(t, "workload-2026-11", identitytest.WorkloadKey)
+	noKind := identitytest.NewKey(t, "no-kind-2026-11", "")
+	for _, key := range []identitytest.Key{internal, workload, noKind} {
+		id.Publish(key)
+	}
+	verifier := newVerifier(id)
+	ctx := context.Background()
+	asInternal := func(key identitytest.Key) error {
+		_, err := verifier.Internal(ctx, identitytest.Sign(t, key, "internal+jwt", internalClaims()))
+		return err
+	}
+	asWorkload := func(key identitytest.Key) error {
+		_, err := verifier.Workload(ctx, identitytest.Sign(t, key, "workload+jwt", workloadClaims(nil)), "getProject")
+		return err
+	}
+
+	if err := asInternal(internal); err != nil {
+		t.Errorf("an internal token signed with the internal key: %v", err)
+	}
+	if err := asWorkload(workload); err != nil {
+		t.Errorf("a workload token signed with the workload key: %v", err)
+	}
+	for _, refused := range []struct {
+		name string
+		err  error
+	}{
+		{"an internal token signed with the workload key", asInternal(workload)},
+		{"a workload token signed with the internal key", asWorkload(internal)},
+		{"an internal token signed with a key of no kind", asInternal(noKind)},
+		{"a workload token signed with a key of no kind", asWorkload(noKind)},
+	} {
+		if !errors.Is(refused.err, tokens.ErrInvalid) {
+			t.Errorf("%s = %v, want ErrInvalid", refused.name, refused.err)
+		}
+	}
+	if got := id.Fetches(); got != 1 {
+		t.Errorf("%d fetches of the key set, want 1: a key of the other kind is a known key", got)
+	}
+}
+
 func TestACallerThatGivesUpDoesNotSpoilTheFetchForTheOthers(t *testing.T) {
 	id := identitytest.New(t)
-	key := identitytest.NewKey(t, "internal-2026-11")
+	key := identitytest.NewKey(t, "internal-2026-11", identitytest.InternalKey)
 	id.Publish(key)
 	id.SetDelay(100 * time.Millisecond)
 	verifier := newVerifier(id)
@@ -336,7 +379,7 @@ func TestACallerThatGivesUpDoesNotSpoilTheFetchForTheOthers(t *testing.T) {
 
 func TestCallersWaitingOnAHangingKeySetShareOneFetchAndKeepTheirDeadline(t *testing.T) {
 	id := identitytest.New(t)
-	key := identitytest.NewKey(t, "internal-2026-11")
+	key := identitytest.NewKey(t, "internal-2026-11", identitytest.InternalKey)
 	id.Publish(key)
 	id.SetDelay(5 * time.Second)
 	verifier := newVerifier(id)

@@ -6,6 +6,7 @@ package identitytest
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -27,7 +28,7 @@ type Identity struct {
 	server *httptest.Server
 
 	mu       sync.Mutex
-	keys     []jose.JSONWebKey
+	keys     []map[string]any
 	down     bool
 	delay    time.Duration
 	fetches  int
@@ -65,13 +66,23 @@ func (id *Identity) KeySet() string { return id.server.URL + "/internal/v1/keys"
 // WorkloadTokens is the address of issueWorkloadToken.
 func (id *Identity) WorkloadTokens() string { return id.server.URL + "/internal/v1/workload-tokens" }
 
-// Publish adds k's public key to the key set.
+// Publish adds k's public key to the key set, as Identity's contract writes an Ed25519Key, with the
+// kind of token that k signs as its token_type, which a key of no kind leaves out.
 func (id *Identity) Publish(k Key) {
 	id.mu.Lock()
 	defer id.mu.Unlock()
-	id.keys = append(id.keys, jose.JSONWebKey{
-		Key: k.Private.Public(), KeyID: k.KID, Algorithm: string(jose.EdDSA), Use: "sig",
-	})
+	key := map[string]any{
+		"kty": "OKP",
+		"crv": "Ed25519",
+		"x":   base64.RawURLEncoding.EncodeToString(k.Private.Public().(ed25519.PublicKey)),
+		"kid": k.KID,
+		"use": "sig",
+		"alg": string(jose.EdDSA),
+	}
+	if k.TokenType != "" {
+		key["token_type"] = k.TokenType
+	}
+	id.keys = append(id.keys, key)
 }
 
 // Register makes Identity know the deployable caller by its secret.
@@ -154,7 +165,7 @@ func (id *Identity) serveKeys(w http.ResponseWriter, r *http.Request) {
 	id.mu.Lock()
 	defer id.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: id.keys})
+	_ = json.NewEncoder(w).Encode(map[string]any{"keys": id.keys})
 }
 
 // issueWorkloadToken answers as Identity's contract says: HTTP Basic with the caller's slug and
@@ -209,20 +220,29 @@ func (id *Identity) issueWorkloadToken(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Key is one of Identity's Ed25519 signing keys.
+// The kinds of token that a key signs, the typ of its tokens.
+const (
+	InternalKey = "internal+jwt"
+	WorkloadKey = "workload+jwt"
+)
+
+// Key is one of Identity's Ed25519 signing keys, which signs one kind of token.
 type Key struct {
 	KID     string
 	Private ed25519.PrivateKey
+	// TokenType is the typ of the tokens that the key signs, InternalKey or WorkloadKey, which
+	// the key set names for it. A key of no kind has none.
+	TokenType string
 }
 
-// NewKey returns a new signing key named kid.
-func NewKey(t testing.TB, kid string) Key {
+// NewKey returns a new signing key named kid, for the kind of token tokenType.
+func NewKey(t testing.TB, kid, tokenType string) Key {
 	t.Helper()
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Key{KID: kid, Private: private}
+	return Key{KID: kid, Private: private, TokenType: tokenType}
 }
 
 // Sign signs claims as Identity does: EdDSA, with typ and the key's kid in the header.

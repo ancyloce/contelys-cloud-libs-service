@@ -29,7 +29,7 @@ func newService(t *testing.T) *service {
 	t.Helper()
 	pool := newDatabase(t)
 	id := identitytest.New(t)
-	key := identitytest.NewKey(t, "workload-2026-11")
+	key := identitytest.NewKey(t, "workload-2026-11", identitytest.WorkloadKey)
 	id.Publish(key)
 	verifier := tokens.New(tokens.Options{KeySet: id.KeySet(), Client: http.DefaultClient, Deployable: "projects"})
 	return &service{pool: pool, handler: barrier.Handler(pool, verifier), id: id, key: key}
