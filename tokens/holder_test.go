@@ -120,7 +120,7 @@ func newHolder(t *testing.T, id *identitytest.Identity, opts tokens.HolderOption
 func identityGranting(t *testing.T, targets ...string) (*identitytest.Identity, identitytest.Key) {
 	t.Helper()
 	id := identitytest.New(t)
-	key := identitytest.NewKey(t, "workload-2026-11")
+	key := identitytest.NewKey(t, "workload-2026-11", identitytest.WorkloadKey)
 	id.Publish(key)
 	id.Register("organization-access", secret)
 	for _, slug := range targets {

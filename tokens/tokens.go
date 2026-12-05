@@ -20,8 +20,9 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 )
 
-// ErrInvalid is a token that must be refused: missing, altered, expired, of the wrong kind, from
-// another issuer or for another audience.
+// ErrInvalid is a token that must be refused: missing, altered, expired, of the wrong kind, signed
+// with a key that the key set names for the other kind or for none, from another issuer or for
+// another audience.
 var ErrInvalid = errors.New("invalid token")
 
 // ErrNotPermitted is a valid workload token whose operations claim does not list the operation
@@ -66,7 +67,8 @@ type Internal struct {
 	RequestID        string
 }
 
-// kind is what tells one kind of token from the other: its typ and its audience.
+// kind is what tells one kind of token from the other: its typ, which the key set must also name
+// for the key that signed it, and its audience.
 type kind struct {
 	typ, audience string
 }
@@ -84,11 +86,11 @@ type Workload struct {
 // when a token names a key that it does not hold.
 type Verifier struct {
 	opts Options
-	keys atomic.Pointer[jose.JSONWebKeySet]
+	keys atomic.Pointer[keySet]
 
 	// mu guards the fetch in flight, and the time and the outcome of the last one.
 	mu          sync.Mutex
-	inFlight    *flight[*jose.JSONWebKeySet]
+	inFlight    *flight[*keySet]
 	lastAttempt time.Time
 	lastFailed  bool
 }
@@ -159,7 +161,10 @@ func (v *Verifier) verify(ctx context.Context, raw string, kind kind, claims any
 	if err != nil {
 		return standard, err
 	}
-	if err := token.Claims(key, &standard, claims); err != nil {
+	if key.tokenType != kind.typ {
+		return standard, fmt.Errorf("tokens: %w: the key set names key %q for no %s token", ErrInvalid, header.KeyID, kind.typ)
+	}
+	if err := token.Claims(key.public, &standard, claims); err != nil {
 		return standard, fmt.Errorf("tokens: %w: %v", ErrInvalid, err)
 	}
 	if standard.Expiry == nil {
@@ -172,16 +177,16 @@ func (v *Verifier) verify(ctx context.Context, raw string, kind kind, claims any
 	return standard, nil
 }
 
-// key returns the public key that kid names. A kid that the cached key set does not hold makes
-// it fetch the key set again, at most once per refreshInterval after the last fetch ended. One
-// fetch at a time runs, detached from the caller that started it, and every caller waits for it
-// no longer than its own context allows.
-func (v *Verifier) key(ctx context.Context, kid string) (any, error) {
-	if key := find(v.keys.Load(), kid); key != nil {
+// key returns the key that kid names. A kid that the cached key set does not hold makes it fetch
+// the key set again, at most once per refreshInterval after the last fetch ended. One fetch at a
+// time runs, detached from the caller that started it, and every caller waits for it no longer
+// than its own context allows.
+func (v *Verifier) key(ctx context.Context, kid string) (verifyingKey, error) {
+	if key, ok := v.keys.Load().find(kid); ok {
 		return key, nil
 	}
 	v.mu.Lock()
-	if key := find(v.keys.Load(), kid); key != nil {
+	if key, ok := v.keys.Load().find(kid); ok {
 		v.mu.Unlock()
 		return key, nil
 	}
@@ -189,19 +194,19 @@ func (v *Verifier) key(ctx context.Context, kid string) (any, error) {
 	v.mu.Unlock()
 	if call == nil {
 		if failed {
-			return nil, fmt.Errorf("tokens: %w: the last fetch failed", ErrUnavailable)
+			return verifyingKey{}, fmt.Errorf("tokens: %w: the last fetch failed", ErrUnavailable)
 		}
-		return nil, fmt.Errorf("tokens: %w: unknown key %q", ErrInvalid, kid)
+		return verifyingKey{}, fmt.Errorf("tokens: %w: unknown key %q", ErrInvalid, kid)
 	}
 
 	keys, err := call.wait(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("tokens: %w: %v", ErrUnavailable, err)
+		return verifyingKey{}, fmt.Errorf("tokens: %w: %v", ErrUnavailable, err)
 	}
-	if key := find(keys, kid); key != nil {
+	if key, ok := keys.find(kid); ok {
 		return key, nil
 	}
-	return nil, fmt.Errorf("tokens: %w: unknown key %q", ErrInvalid, kid)
+	return verifyingKey{}, fmt.Errorf("tokens: %w: unknown key %q", ErrInvalid, kid)
 }
 
 // Check reports whether the verifier holds a key set, as a required check of readiness: without
@@ -235,25 +240,25 @@ func (v *Verifier) Check(ctx context.Context) error {
 // join returns the fetch of the key set in flight, or starts one, detached from ctx. When none runs
 // and the last one ended less than refreshInterval ago, it returns nil and whether that one failed.
 // The caller holds v.mu.
-func (v *Verifier) join(ctx context.Context) (call *flight[*jose.JSONWebKeySet], lastFailed bool) {
+func (v *Verifier) join(ctx context.Context) (call *flight[*keySet], lastFailed bool) {
 	if v.inFlight != nil {
 		return v.inFlight, false
 	}
 	if time.Since(v.lastAttempt) < refreshInterval {
 		return nil, v.lastFailed
 	}
-	v.inFlight = newFlight[*jose.JSONWebKeySet]()
+	v.inFlight = newFlight[*keySet]()
 	go v.refresh(context.WithoutCancel(ctx), v.inFlight)
 	return v.inFlight, false
 }
 
 // held reports whether keys is a key set that holds a key.
-func held(keys *jose.JSONWebKeySet) bool {
-	return keys != nil && len(keys.Keys) > 0
+func held(keys *keySet) bool {
+	return keys != nil && len(keys.byKID) > 0
 }
 
 // refresh fetches the key set for call, within requestTimeout, and records its outcome.
-func (v *Verifier) refresh(ctx context.Context, call *flight[*jose.JSONWebKeySet]) {
+func (v *Verifier) refresh(ctx context.Context, call *flight[*keySet]) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	keys, err := v.fetch(ctx)
@@ -269,19 +274,30 @@ func (v *Verifier) refresh(ctx context.Context, call *flight[*jose.JSONWebKeySet
 	call.land(keys, err)
 }
 
-// find returns the public key that kid names in keys, or nil.
-func find(keys *jose.JSONWebKeySet, kid string) any {
-	if keys == nil {
-		return nil
-	}
-	if found := keys.Key(kid); len(found) > 0 {
-		return found[0].Key
-	}
-	return nil
+// keySet is Identity's key set, each key by its kid.
+type keySet struct {
+	byKID map[string]verifyingKey
 }
 
-// fetch reads the key set from Identity.
-func (v *Verifier) fetch(ctx context.Context) (*jose.JSONWebKeySet, error) {
+// verifyingKey is a public key of the key set and the typ of the tokens that it verifies, which
+// the key set names in the key's member token_type (ADR 0052). It is empty for a key that names
+// none, which verifies no token.
+type verifyingKey struct {
+	public    any
+	tokenType string
+}
+
+// find returns the key that kid names, if the key set holds it. A nil key set holds none.
+func (keys *keySet) find(kid string) (verifyingKey, bool) {
+	if keys == nil {
+		return verifyingKey{}, false
+	}
+	key, ok := keys.byKID[kid]
+	return key, ok
+}
+
+// fetch reads the key set from Identity. Of two keys with one kid, it keeps the first.
+func (v *Verifier) fetch(ctx context.Context) (*keySet, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, v.opts.KeySet, nil)
 	if err != nil {
 		return nil, fmt.Errorf("key set: %w", err)
@@ -294,9 +310,27 @@ func (v *Verifier) fetch(ctx context.Context) (*jose.JSONWebKeySet, error) {
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("key set: %s", response.Status)
 	}
-	var keys jose.JSONWebKeySet
-	if err := json.NewDecoder(response.Body).Decode(&keys); err != nil {
+	var body struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
 		return nil, fmt.Errorf("key set: %w", err)
 	}
-	return &keys, nil
+	keys := &keySet{byKID: make(map[string]verifyingKey, len(body.Keys))}
+	for _, raw := range body.Keys {
+		var public jose.JSONWebKey
+		if err := public.UnmarshalJSON(raw); err != nil {
+			return nil, fmt.Errorf("key set: %w", err)
+		}
+		var named struct {
+			TokenType string `json:"token_type"`
+		}
+		if err := json.Unmarshal(raw, &named); err != nil {
+			return nil, fmt.Errorf("key set: %w", err)
+		}
+		if _, ok := keys.byKID[public.KeyID]; !ok {
+			keys.byKID[public.KeyID] = verifyingKey{public: public.Key, tokenType: named.TokenType}
+		}
+	}
+	return keys, nil
 }

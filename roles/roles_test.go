@@ -39,7 +39,7 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	id := identitytest.New(t)
-	key := identitytest.NewKey(t, "2026-11")
+	key := identitytest.NewKey(t, "internal-2026-11", identitytest.InternalKey)
 	id.Publish(key)
 	clock := newClock()
 	f := &fixture{
@@ -299,7 +299,9 @@ func TestAQuestionForACallerNeedsTheCallersInternalToken(t *testing.T) {
 func (f *fixture) withHolder(t *testing.T) *roles.Client {
 	t.Helper()
 	f.id.Register("projects", "projects-secret")
-	f.id.Grant(f.key, "projects", "organization-access", "getRole")
+	workload := identitytest.NewKey(t, "workload-2026-11", identitytest.WorkloadKey)
+	f.id.Publish(workload)
+	f.id.Grant(workload, "projects", "organization-access", "getRole")
 	secret := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(secret, []byte("projects-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
