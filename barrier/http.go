@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ancyloce/contelys-cloud-libs-service/internal/minimumauthority"
 	"github.com/ancyloce/contelys-cloud-libs-service/internal/problem"
 	"github.com/ancyloce/contelys-cloud-libs-service/tokens"
 )
@@ -35,7 +36,7 @@ var installers = map[Kind]string{Principal: "identity", Membership: "organizatio
 // contract.
 func Handler(pool *pgxpool.Pool, verifier *tokens.Verifier) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("PUT /internal/v1/minimum-authority-versions/{kind}/{id}",
+	mux.Handle("PUT "+minimumauthority.Route,
 		verifier.RequireWorkload(operation, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			kind, id := Kind(r.PathValue("kind")), r.PathValue("id")
 			installer, known := installers[kind]
