@@ -45,6 +45,11 @@ const (
 	batchSize = 100
 	// instrumentation names the inbox's tracer and meter.
 	instrumentation = "github.com/ancyloce/contelys-cloud-libs-service/inbox"
+	// leaveWithin is how long a stopping consumer waits to leave its group as franz-go leaves it,
+	// which waits for a join or sync of the group in flight, and leaveRequestWithin how long it then
+	// waits for its own request to leave, so that it leaves within 5 s in all.
+	leaveWithin        = 4 * time.Second
+	leaveRequestWithin = time.Second
 )
 
 // Migrate creates or updates the inbox's tables in the domain service's database.
@@ -136,8 +141,10 @@ type Consumer struct {
 	opts   Options
 	handle Handler
 	client *kgo.Client
-	tracer trace.Tracer
-	logger *slog.Logger
+	// stopClient fails the client's requests in flight, a join or sync of the group among them.
+	stopClient context.CancelFunc
+	tracer     trace.Tracer
+	logger     *slog.Logger
 	// group is the subscription's consumer group, and deadLetters its dead-letter topic.
 	group, deadLetters string
 
@@ -166,7 +173,9 @@ func New(pool *pgxpool.Pool, opts Options, handle Handler) (*Consumer, error) {
 		deadLetters: DeadLetterTopic(opts.Subscriber, opts.Subscription),
 		assigned:    map[int32]bool{}, high: map[int32]int64{}, next: map[int32]int64{},
 	}
+	clientCtx, stopClient := context.WithCancel(context.Background())
 	kafkaOpts := []kgo.Opt{
+		kgo.WithContext(clientCtx),
 		kgo.SeedBrokers(opts.Brokers...),
 		kgo.ConsumerGroup(c.group),
 		kgo.ConsumeTopics(opts.Topic),
@@ -184,9 +193,10 @@ func New(pool *pgxpool.Pool, opts Options, handle Handler) (*Consumer, error) {
 		kgo.AdjustFetchOffsetsFn(c.assign))
 	client, err := kgo.NewClient(kafkaOpts...)
 	if err != nil {
+		stopClient()
 		return nil, fmt.Errorf("inbox: %w", err)
 	}
-	c.client = client
+	c.client, c.stopClient = client, stopClient
 	return c, nil
 }
 
@@ -343,15 +353,16 @@ func (c *Consumer) observeLag(observe func(int64)) {
 	observe(lag)
 }
 
-// Run consumes until ctx ends, and then leaves the consumer group, so a consumer runs once. While
-// it runs, the gauge inbox.lag of the process's meter provider reports, under the subscription's
-// messaging.consumer.group.name and its topic's messaging.destination.name, how many records of
-// its partitions it has not yet consumed. The job of Purging removes the old event identifiers.
-// Once it has left the group, Run returns when every function registered with AfterCommit has
-// returned or overrun its time, so a stop waits at most 5 s longer.
+// Run consumes until ctx ends, and then leaves the consumer group within 5 s, also while the group
+// rebalances, so a consumer runs once. While it runs, the gauge inbox.lag of the process's meter
+// provider reports, under the subscription's messaging.consumer.group.name and its topic's
+// messaging.destination.name, how many records of its partitions it has not yet consumed. The job
+// of Purging removes the old event identifiers. Once it has left the group, Run returns when every
+// function registered with AfterCommit has returned or overrun its time, which ends at most 5 s
+// after the function started, so Run returns about 5 s after ctx ends at the latest.
 func (c *Consumer) Run(ctx context.Context) {
 	defer c.running.Wait()
-	defer c.client.Close()
+	defer c.leave()
 	meter := otel.Meter(instrumentation)
 	gauge, err := meter.Int64ObservableGauge("inbox.lag", metric.WithUnit("{record}"),
 		metric.WithDescription("The records of a subscription's partitions that its consumer has not yet consumed."))
@@ -384,6 +395,51 @@ func (c *Consumer) Run(ctx context.Context) {
 			case <-time.After(c.opts.Backoff):
 			}
 		}
+	}
+}
+
+// leave leaves the consumer group within leaveWithin and leaveRequestWithin, and closes the
+// client. franz-go leaves the group once a join or sync of the group in flight has ended, which a
+// member that left without a word holds up for its session timeout. Should that take longer than
+// leaveWithin, the consumer asks the group's coordinator itself to remove it, so that it holds up
+// no one in turn, and fails the join or sync in flight, after which the client closes at once. A
+// request that fails leaves the consumer to the group's session timeout.
+func (c *Consumer) leave() {
+	defer c.client.Close()
+	defer c.stopClient()
+	c.client.AllowRebalance()
+	ctx, cancel := context.WithTimeout(context.Background(), leaveWithin)
+	defer cancel()
+	err := c.client.LeaveGroupContext(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		if err != nil {
+			c.logger.Warn("the consumer could not leave its group, which waits for it until its session times out",
+				"error", err)
+		}
+		return
+	}
+	member, _ := c.client.GroupMetadata()
+	if member == "" {
+		return
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), leaveRequestWithin)
+	defer cancel()
+	request := kmsg.NewPtrLeaveGroupRequest()
+	request.Group, request.MemberID = c.group, member
+	leaving := kmsg.NewLeaveGroupRequestMember()
+	leaving.MemberID = member
+	leaving.Reason = kmsg.StringPtr("the consumer stops while the group rebalances")
+	request.Members = append(request.Members, leaving)
+	response, err := request.RequestWith(ctx, c.client)
+	if err == nil {
+		err = kerr.ErrorForCode(response.ErrorCode)
+	}
+	if err == nil && len(response.Members) > 0 {
+		err = kerr.ErrorForCode(response.Members[0].ErrorCode)
+	}
+	if err != nil {
+		c.logger.Warn("the consumer stopped without leaving its group, which waits for it until its session times out",
+			"error", err)
 	}
 }
 
