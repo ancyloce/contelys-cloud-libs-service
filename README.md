@@ -8,13 +8,14 @@ The shared service library (`github.com/ancyloce/contelys-cloud-libs-service`) p
 | --- | --- |
 | `barrier` | **Write barrier** for **registered domain services**: `goose` migrations, `READ COMMITTED` transaction `Check` against stored **minimum authority versions**, and HTTP `Handler` for `PUT /internal/v1/minimum-authority-versions/{kind}/{id}` |
 | `config` | Generic YAML configuration loader (`Store[T]`, `Snapshot[T]`) with revision/SHA-256 digest tracking, custom validation, and allowlisted live reload (`Watch`/`Reload`, returning `ErrRestartRequired` on non-live changes) |
+| `database` | Sizes a domain service's `pgxpool` by the connection budget of ADR 0036 (`PoolConfig`): 10 connections in all, one fewer in the pool beside River's listening connection; refuses an address that sets `pool_max_conns` |
 | `health` | HTTP `Handler` serving `GET /livez`, `GET /readyz` (concurrent checks with a 1s deadline and required vs. advisory flags), and `GET /revision` |
 | `idempotency` | HTTP `Idempotency-Key` middleware and PostgreSQL-backed claim/response store for create `POST`s, with `goose` migrations and retention cleanup |
 | `inbox` | At-least-once Kafka event consumer (CloudEvents headers) committing each event's effect atomically with its PostgreSQL inbox marker, plus dead-letter handling, retention, lag metrics, and tracing |
 | `jobqueue` | River job queue setup over a deployable's PostgreSQL pool (`pgx/v5` + `goose` migrations), per-queue concurrency, leader-elected non-overlapping periodic jobs, and OpenTelemetry instrumentation |
 | `outbox` | Transactional outbox (`Write` inside the caller's `pgx.Tx` with UUIDv7 IDs, Protobuf payloads, and W3C trace context) and advisory-locked Kafka `Relay` with CloudEvents headers and `outbox.lag` metric |
 | `roles` | Organization Access role-lookup client with read caching, fresh checks for protected writes returning membership authority versions for `barrier`, and `Role.AtLeast` checks |
-| `telemetry` | W3C Trace Context setup (`otelhttp` `Handler` and `Transport`) and JSON `slog.Logger` attaching `trace_id` and `span_id` from context |
+| `telemetry` | W3C Trace Context setup (`otelhttp` `Handler` and `Transport`, whose spans name the route of the shared operation in place of a path that names a principal) and JSON `slog.Logger` attaching `trace_id` and `span_id` from context |
 | `tokens` | Verifies Identity-issued **internal tokens** and **workload tokens** against cached JWKS (`Verifier`, HTTP middleware) and acquires/renews outbound workload tokens per target (`Holder`) |
 
 ## Usage & Conventions
@@ -47,7 +48,7 @@ bash tools/template-version.sh
 
 ### Directory Layout
 
-- `barrier/`, `config/`, `health/`, `idempotency/`, `inbox/`, `jobqueue/`, `outbox/`, `roles/`, `telemetry/`, `tokens/` — Exported packages and their `*_test.go` suites.
+- `barrier/`, `config/`, `database/`, `health/`, `idempotency/`, `inbox/`, `jobqueue/`, `outbox/`, `roles/`, `telemetry/`, `tokens/` — Exported packages and their `*_test.go` suites.
 - `internal/` — Unexported helpers shared across packages (and `roles/internal/gen/` for the generated Organization Access client).
 - `template/` — Separate Go module with the deployable starter template (`cmd/template/`, `internal/interfaces/httpapi/`).
 - `tools/` — Repository checks (`template-version.sh`).

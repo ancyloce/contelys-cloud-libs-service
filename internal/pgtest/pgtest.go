@@ -6,6 +6,7 @@ package pgtest
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"sync/atomic"
 	"testing"
@@ -49,6 +50,18 @@ func Main(m *testing.M) {
 // returns a pool of it that closes when the test ends.
 func Database(t testing.TB) *pgxpool.Pool {
 	t.Helper()
+	pool, err := pgxpool.New(context.Background(), URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// URL creates an empty database of the test's own, as a domain service's database, and returns its
+// address, for a test that opens its pool itself.
+func URL(t testing.TB) string {
+	t.Helper()
 	ctx := context.Background()
 	adminPool, err := pgxpool.New(ctx, admin)
 	if err != nil {
@@ -59,15 +72,32 @@ func Database(t testing.TB) *pgxpool.Pool {
 	if _, err := adminPool.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatal(err)
 	}
-	config, err := pgxpool.ParseConfig(admin)
+	address, err := url.Parse(admin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	config.ConnConfig.Database = name
-	pool, err := pgxpool.NewWithConfig(ctx, config)
+	address.Path = "/" + name
+	return address.String()
+}
+
+// Connections counts the connections open to the test's database at address. It counts them from
+// the container's own database, so that the counting connection is not one of them.
+func Connections(t testing.TB, address string) int {
+	t.Helper()
+	config, err := pgxpool.ParseConfig(address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(pool.Close)
-	return pool
+	ctx := context.Background()
+	adminPool, err := pgxpool.New(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adminPool.Close()
+	var count int
+	if err := adminPool.QueryRow(ctx, "SELECT count(*) FROM pg_stat_activity WHERE datname = $1",
+		config.ConnConfig.Database).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
 }
