@@ -51,7 +51,7 @@ bash tools/template-version.sh
 - `barrier/`, `config/`, `database/`, `health/`, `idempotency/`, `inbox/`, `jobqueue/`, `outbox/`, `roles/`, `telemetry/`, `tokens/` — Exported packages and their `*_test.go` suites.
 - `internal/` — Unexported helpers shared across packages (and `roles/internal/gen/` for the generated Organization Access client).
 - `template/` — Separate Go module with the deployable starter template (`cmd/template/`, `internal/interfaces/httpapi/`).
-- `tools/` — Repository checks (`template-version.sh`).
+- `tools/` — Repository checks (`template-version.sh`), and `delivery-model/`, a TLA+ model of event delivery from the outbox to the inbox that `bash tools/delivery-model/check.sh` checks with TLC (needs Java 11 or later).
 
 ## Related Documents
 
